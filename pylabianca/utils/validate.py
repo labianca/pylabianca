@@ -101,7 +101,7 @@ def _validate_spikes_input(times):
         raise ValueError('All elements of timestamp list must be numpy '
                          'arrays.')
 
-    # timestamp arrays have to contain non-negative integers
+    # Raw timestamps can be integer ticks or floating-point seconds.
     error_str = 'Timestamp lists of arrays must contain integers or floats.'
     if not all(is_array(obj, dtype=(np.integer, np.floating))
                for obj in times):

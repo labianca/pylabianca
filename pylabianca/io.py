@@ -6,6 +6,7 @@ from warnings import warn
 import numpy as np
 import pandas as pd
 
+from ._nwb import read_events_nwb, read_intervals_nwb, read_nwb  # noqa: F401
 from .spikes import SpikeEpochs, Spikes
 from .utils import _deal_with_picks, _get_trial_boundaries
 
@@ -1031,7 +1032,10 @@ def _convert_spk_to_mm_matlab_format(spk):
     data['waveform'] = np.empty((n_units, 1), dtype='object')
 
     for idx in range(n_units):
-        data['timestamp'][idx, 0] = spk.timestamps[idx]
+        times = spk.timestamps[idx]
+        if spk.sfreq != 1e6:
+            times = times * (1e6 / spk.sfreq)  # OSort timestamps are microseconds.
+        data['timestamp'][idx, 0] = times
         data['waveform'][idx, 0] = spk.waveform[idx]
 
     return data

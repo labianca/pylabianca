@@ -401,6 +401,31 @@ def test_epoching():
             spk_epochs = spk.epoch(events, backend='numba')
 
 
+def test_fractional_seconds_with_integer_events():
+    from pylabianca.spikes import concatenate_spikes
+
+    times = np.array([0.975123456, 1.015234567])
+    spk = pln.Spikes([times, np.array([])], sfreq=1.)
+    events = np.array([[1, 0, 11], [3, 0, 6], [4, 0, 8]])
+    for backend in ['numpy', 'numba'] if has_numba() else ['numpy']:
+        epochs = spk.epoch(events, tmin=-0.05, tmax=0.02, backend=backend)
+        np.testing.assert_array_equal(epochs.time[0], times - 1.)
+        assert epochs.trial[0].tolist() == [0, 0]
+        assert epochs.time[1].size == 0
+    kept = spk.epoch(events, tmin=-0.05, tmax=0.02, keep_timestamps=True)
+    np.testing.assert_array_equal(kept.timestamps[0], times)
+    assert kept.timestamps[1].size == 0
+
+    ticks = pln.Spikes([np.array([500000, 700000])], sfreq=1e6)
+    joined = concatenate_spikes([spk, ticks], sort=False)
+    np.testing.assert_allclose(joined.timestamps[-1], [0.5, 0.7])
+    if has_numba():
+        from pylabianca.spike_distance import compare_spike_times
+
+        distances = compare_spike_times(spk, 0, 0, spk2=ticks)
+        np.testing.assert_allclose(distances, times - 0.7)
+
+
 def test_epoching_overlapping():
     '''Make sure epoching works with overlapping epochs'''
 

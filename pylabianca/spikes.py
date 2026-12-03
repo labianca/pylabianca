@@ -659,9 +659,9 @@ def _epoch_spikes(timestamps, event_times, tmin, tmax, return_idx=False):
     t_idx = 0
     n_spikes = len(timestamps)
 
-    if n_spikes == 0:
-        empty = np.array([])
-        return empty, empty.copy(), empty.copy()
+    if n_spikes == 0 or len(event_times) == 0:
+        empty_idx = np.empty(0, dtype=np.intp)
+        return empty_idx, np.empty(0), empty_idx
 
     n_epochs = event_times.shape[0]
     this_epo = (timestamps[t_idx] < (event_times + tmax)).argmax()
@@ -691,8 +691,8 @@ def _epoch_spikes(timestamps, event_times, tmin, tmax, return_idx=False):
         if return_idx:
             idx = np.concatenate(idx)
     else:
-        trial = np.array([])
-        time = np.array([])
+        trial = np.empty(0, dtype=np.intp)
+        time = np.empty(0)
 
     return trial, time, idx
 
@@ -760,7 +760,8 @@ class Spikes(object):
         List of arrays, where each array contains spike timestamps for one
         cell (neuron).
     sfreq : float
-        Sampling frequency of the timestamps. For example in Neuralynx
+        Timestamp units per second. Use 1 for floating-point timestamps in
+        seconds. For example in Neuralynx
         system one timestamp occurs once per microsecond, so the sampling
         frequency is one million (``1e6``).
     cell_names : list of str | None
@@ -813,8 +814,9 @@ class Spikes(object):
         ----------
         events : numpy.ndarray
             ``n_events x 2`` or ``n_events x 3`` array of event timestamps.
-            The first column should contain event timestamp (sample) and the
-            second - event type (integer).
+            The first column uses the same time origin and units as the spike
+            timestamps (seconds if sfreq=1). The last column contains the
+            integer-valued event code.
         event_id : None | int | list=like of int
             Event types to use in epoching. The default, ``None``, uses all
             events from ``events`` array in epoching.
@@ -822,7 +824,7 @@ class Spikes(object):
             Epoch start in seconds with respect to event onset. Default to
             ``-0.2``.
         tmax : float
-            Epoch start in seconds with respect to event onset. Default to
+            Epoch end in seconds with respect to event onset. Default to
             ``1.0``.
         keep_timestamps : bool
             Whether to keep the original spike timestamps and store them in the
@@ -854,11 +856,13 @@ class Spikes(object):
         # CONSIDER: checking for overflow with unsigned int timestamps
         #           or just warning when unsigned int timestamps are used
         if backend == 'numba':
-            tmin_samples, tmax_samples = (
-                np.array([tmin, tmax]) * self.sfreq).astype(event_times.dtype)
-
-            event_tmin = event_times + tmin_samples
-            event_tmax = event_times + tmax_samples
+            offsets = np.array([tmin, tmax]) * self.sfreq
+            # Exact integer offsets preserve even large integer clock values.
+            if (np.issubdtype(event_times.dtype, np.signedinteger)
+                    and (offsets == np.trunc(offsets)).all()):
+                offsets = offsets.astype(np.int64)
+            event_tmin = event_times + offsets[0]
+            event_tmax = event_times + offsets[1]
         else:
             event_times = event_times / self.sfreq
 
@@ -1054,7 +1058,7 @@ class Spikes(object):
 
         Parameters
         ----------
-        pad_timestamps : int
+        pad_timestamps : int | float
             By default the earliest spike will have a time of `0.` seconds.
             ``pad_timestamps`` can be used to change that by setting the
             recording start as the earliest spike timestamp MINUS
@@ -1400,8 +1404,12 @@ def concatenate_spikes(spk_list, sort=True, relabel_cell_names=True):
         spk.cell_names = np.concatenate(
             [spk.cell_names, spk_add.cell_names])
 
-        # timestamps
-        spk.timestamps.extend(spk_add.timestamps)
+        # Keep all timestamps on the first object's clock.
+        if spk_add.sfreq == spk.sfreq:
+            spk.timestamps.extend(spk_add.timestamps)
+        else:
+            scale = spk.sfreq / spk_add.sfreq
+            spk.timestamps.extend(times * scale for times in spk_add.timestamps)
 
         # cellinfo
         if has_cellinfo:
