@@ -761,8 +761,7 @@ class Spikes(object):
         cell (neuron).
     sfreq : float
         Timestamp units per second. Use 1 for floating-point timestamps in
-        seconds. For example in Neuralynx
-        system one timestamp occurs once per microsecond, so the sampling
+        seconds. Neuralynx timestamps use microseconds, so their sampling
         frequency is one million (``1e6``).
     cell_names : list of str | None
         String identifiers of cells. First string corresponds to first
@@ -817,7 +816,7 @@ class Spikes(object):
             The first column uses the same time origin and units as the spike
             timestamps (seconds if sfreq=1). The last column contains the
             integer-valued event code.
-        event_id : None | int | list=like of int
+        event_id : None | int | list-like of int
             Event types to use in epoching. The default, ``None``, uses all
             events from ``events`` array in epoching.
         tmin : float
@@ -861,6 +860,7 @@ class Spikes(object):
             if (np.issubdtype(event_times.dtype, np.signedinteger)
                     and (offsets == np.trunc(offsets)).all()):
                 offsets = offsets.astype(np.int64)
+
             event_tmin = event_times + offsets[0]
             event_tmax = event_times + offsets[1]
         else:
@@ -1409,7 +1409,8 @@ def concatenate_spikes(spk_list, sort=True, relabel_cell_names=True):
             spk.timestamps.extend(spk_add.timestamps)
         else:
             scale = spk.sfreq / spk_add.sfreq
-            spk.timestamps.extend(times * scale for times in spk_add.timestamps)
+            spk.timestamps.extend(
+                times * scale for times in spk_add.timestamps)
 
         # cellinfo
         if has_cellinfo:

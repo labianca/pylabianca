@@ -43,7 +43,10 @@ classifiers = [
 
 [project.optional-dependencies]
 nwb = ["pynwb>=2.3"]
-all = ["mne >= 1.0.0", "neo", "joblib", "numba", "numbagg", "tqdm", "pooch", "pynwb>=2.3"]
+all = [
+    "mne >= 1.0.0", "neo", "joblib", "numba", "numbagg", "tqdm", "pooch",
+    "pynwb>=2.3",
+]
 
 [build-system]
 requires = ["setuptools>=61.0.0", "wheel"]

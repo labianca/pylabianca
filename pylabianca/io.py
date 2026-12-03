@@ -1032,9 +1032,10 @@ def _convert_spk_to_mm_matlab_format(spk):
     data['waveform'] = np.empty((n_units, 1), dtype='object')
 
     for idx in range(n_units):
+        # OSort stores timestamps in microseconds.
         times = spk.timestamps[idx]
         if spk.sfreq != 1e6:
-            times = times * (1e6 / spk.sfreq)  # OSort timestamps are microseconds.
+            times = times * (1e6 / spk.sfreq)
         data['timestamp'][idx, 0] = times
         data['waveform'][idx, 0] = spk.waveform[idx]
 

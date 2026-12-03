@@ -6,8 +6,8 @@ Support for other formats will be added in future. If there is a file format you
 
 ## Neurodata Without Borders (NWB)
 
-From the checkout, install the optional reader with `pip install -e ".[nwb]"`. For a local
-NWB 2.x HDF5 file, the three readers can be used independently.
+Install the optional reader from the checkout with `pip install -e ".[nwb]"`.
+The three readers can be used independently on a local NWB 2.x HDF5 file.
 
 ```python
 import pylabianca as pln
@@ -20,8 +20,9 @@ intervals = pln.io.read_intervals_nwb(fname, table="trials")
 `read_nwb` returns continuous sorted units as `Spikes`. It keeps the original
 floating-point spike times in seconds on the NWB session clock. In pylabianca,
 `spk.sfreq` means timestamp units per second, so it is 1 for these files.
-Scalar unit metadata and single-electrode locations are available in
-`spk.cellinfo`, with the original NWB unit ID in `spk.cellinfo.id`.
+`spk.cellinfo` has one row per sorted unit, with its NWB `id` and scalar
+unit columns such as cluster ID or sorting quality. For a unit linked to
+one electrode, it also includes scalar electrode fields such as `location`.
 Individual single-electrode waveforms are loaded only with
 `waveform=True`. Their amplitude unit is kept in `cellinfo.waveform_unit`
 and their sample times are in milliseconds when the file supplies a rate.
@@ -34,7 +35,7 @@ series description. The in-memory array carries its timestamp scale in
 For use with MNE-Python Raw, convert event times to integer sample indices
 on that Raw object's clock, accounting for its time origin and first sample.
 
-Pass the events directly to `spk.epoch(events, event_id=..., tmin=..., tmax=...)`.
+Pass the events directly to `spk.epoch` with `event_id`, `tmin` and `tmax`.
 The time window and returned relative spike times are in seconds. Use the
 legend for the task you are analyzing. For example, in the Rutishauser lab's
 Sternberg sessions, code 6 marks maintenance onset and code 8 marks a response.
@@ -44,7 +45,9 @@ The screening sessions use a different codebook.
 `id`, start and stop times in seconds, and the table's task-specific columns.
 Each row can describe a different duration. To attach behavioral metadata
 to a `SpikeEpochs` object, select the rows corresponding to its events in the
-same order. [Sternberg dataset and codebooks](https://dandiarchive.org/dandiset/000469)
+same order. [Sternberg dataset and codebooks][sternberg]
+
+[sternberg]: https://dandiarchive.org/dandiset/000469
 
 ## FieldTrip data format
 The format used by fieldtrip is described in more detail in [the FieldTrip spike analysis tutorial](https://www.fieldtriptoolbox.org/tutorial/spike/).
