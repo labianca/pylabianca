@@ -6,7 +6,7 @@ from warnings import warn
 import numpy as np
 import pandas as pd
 
-from ._nwb import read_events_nwb, read_intervals_nwb, read_nwb  # noqa: F401
+from .nwb_io import read_events_nwb, read_intervals_nwb, read_nwb  # noqa: F401
 from .spikes import SpikeEpochs, Spikes
 from .utils import _deal_with_picks, _get_trial_boundaries
 
