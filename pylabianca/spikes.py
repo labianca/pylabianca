@@ -813,9 +813,11 @@ class Spikes(object):
         ----------
         events : numpy.ndarray
             ``n_events x 2`` or ``n_events x 3`` array of event timestamps.
-            The first column uses the same time origin and units as the spike
-            timestamps (seconds if sfreq=1). The last column contains the
-            integer-valued event code.
+            The first column uses the same units and time origin as the
+            spike timestamps. The last column contains integer event codes.
+            When present, ``events.dtype.metadata['sfreq']`` must match
+            ``self.sfreq``. Without this information, use floating-point
+            event times for spikes stored in floating-point seconds.
         event_id : None | int | list-like of int
             Event types to use in epoching. The default, ``None``, uses all
             events from ``events`` array in epoching.
@@ -838,12 +840,12 @@ class Spikes(object):
         spk : SpikeEpochs
             Epoched spikes.
         '''
-        # event_id support
-
         events = _prepare_events_event_id(events, event_id)
+        event_times = events[:, 0]
+        _check_event_time_units(self, event_times)
+
         n_neurons = len(self.timestamps)
         trial, time = list(), list()
-        event_times = events[:, 0]
 
         has_waveform = self.waveform is not None
         waveforms = list() if has_waveform else None
@@ -1313,6 +1315,33 @@ def _drop_cells(spk, drop):
     is_dropped = np.isin(all_idx, drop)
     retain_idx = np.where(~is_dropped)[0]
     return spk.pick_cells(retain_idx)
+
+
+def _check_event_time_units(spk, event_times):
+    """Check the event timestamp scale before epoching."""
+    event_sfreq = (event_times.dtype.metadata or {}).get('sfreq')
+    if event_sfreq is not None:
+        if event_sfreq != spk.sfreq:
+            raise ValueError(
+                f'Event timestamps use {event_sfreq} units per second and '
+                f'spike timestamps use {spk.sfreq}. Convert event times '
+                'to the same units as spike timestamps before epoching.'
+            )
+        return
+
+    # OSort can store fractions of a microsecond on the Neuralynx clock.
+    if (
+        spk.sfreq == 1 and event_times.size
+        and np.issubdtype(event_times.dtype, np.integer)
+        and any(np.issubdtype(times.dtype, np.floating)
+                for times in spk.timestamps if times.size)
+    ):
+        raise ValueError(
+            'Event timestamps are integers and spike timestamps are in '
+            'floating-point seconds. They may use different time units. '
+            'Check the event units and supply event times in seconds as '
+            'floats.'
+        )
 
 
 def _prepare_events_event_id(events, event_id):

@@ -731,7 +731,8 @@ def read_events_neuralynx(path, events_file='Events.nev', format='dataframe',
         If ``format ="dataframe"``: dataframe containing event times (wrt the
         recording start), trigger values and timestamps. If ``format="mne"``:
         n_events by 3 array in mne-python format (first column - timestamps,
-        last columns - trigger values).
+        last columns - trigger values). The array stores integer microsecond
+        timestamps with ``sfreq=1e6`` in its dtype metadata.
     '''
     from .neuralynx_io import load_nev, load_ncs
 
@@ -799,7 +800,8 @@ def read_events_neuralynx(path, events_file='Events.nev', format='dataframe',
         events = events.infer_objects()
 
     elif format == 'mne':
-        events = np.zeros((n_events, 3), dtype='int64')
+        dtype = np.dtype('int64', metadata={'sfreq': 1e6})
+        events = np.zeros((n_events, 3), dtype=dtype)
         events[:, 0] = event_timestamps
         events[:, -1] = triggers
     else:

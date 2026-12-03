@@ -6,48 +6,26 @@ Support for other formats will be added in future. If there is a file format you
 
 ## Neurodata Without Borders (NWB)
 
-Install the optional reader from the checkout with `pip install -e ".[nwb]"`.
-The three readers can be used independently on a local NWB 2.x HDF5 file.
+Pylabianca uses PyNWB to read NWB 2.x HDF5 files. Install PyNWB in the
+Python environment where you use pylabianca with
+`python -m pip install "pynwb>=2.3"`.
 
 ```python
 import pylabianca as pln
 
 spk = pln.io.read_nwb(fname)
-events, legend = pln.io.read_events_nwb(fname, return_description=True)
+events, description = pln.io.read_events_nwb(fname, return_description=True)
 intervals = pln.io.read_intervals_nwb(fname, table="trials")
 ```
 
-`read_nwb` returns continuous sorted units as `Spikes`. It keeps the original
-floating-point spike times in seconds on the NWB session clock. In pylabianca,
-`spk.sfreq` means timestamp units per second, so it is 1 for these files.
-`spk.cellinfo` has one row per sorted unit, with its NWB `id` and scalar
-unit columns such as cluster ID or sorting quality. For a unit linked to
-one electrode, it also includes scalar electrode fields such as `location`.
-Individual single-electrode waveforms are loaded only with
-`waveform=True`. Their amplitude unit is kept in `cellinfo.waveform_unit`
-and their sample times are in milliseconds when the file supplies a rate.
-
-`read_events_nwb` reads every marker from the acquisition series named
-`events`, or from another series specified with `series=`. Rows contain
-`[time_in_seconds, 0, trigger_code]`. The optional legend is the original
-series description. The in-memory array carries its timestamp scale in
-`events.dtype.metadata["sfreq"]`. NumPy's .npy format drops dtype metadata.
-For use with MNE-Python Raw, convert event times to integer sample indices
-on that Raw object's clock, accounting for its time origin and first sample.
-
-Pass the events directly to `spk.epoch` with `event_id`, `tmin` and `tmax`.
-The time window and returned relative spike times are in seconds. Use the
-legend for the task you are analyzing. For example, in the Rutishauser lab's
-Sternberg sessions, code 6 marks maintenance onset and code 8 marks a response.
-The screening sessions use a different codebook.
-
-`read_intervals_nwb` returns a pandas DataFrame with the original NWB
-`id`, start and stop times in seconds, and the table's task-specific columns.
-Each row can describe a different duration. To attach behavioral metadata
-to a `SpikeEpochs` object, select the rows corresponding to its events in the
-same order. [Sternberg dataset and codebooks][sternberg]
-
-[sternberg]: https://dandiarchive.org/dandiset/000469
+- `spk` contains sorted spike times in seconds (`sfreq=1`) and unit metadata
+  in `spk.cellinfo`. Pass `waveform=True` to load single-electrode waveforms.
+- `events` has rows of `[time_in_seconds, 0, code]` ready for
+  `spk.epoch(events)`. The default acquisition series is named `events`.
+  Use `series=` to choose another. `description` is the series description.
+- `intervals` is a pandas DataFrame with interval IDs, start and stop times in
+  seconds, and any extra columns from the selected table. The default table
+  is `trials`.
 
 ## FieldTrip data format
 The format used by fieldtrip is described in more detail in [the FieldTrip spike analysis tutorial](https://www.fieldtriptoolbox.org/tutorial/spike/).

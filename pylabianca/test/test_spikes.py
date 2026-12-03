@@ -401,12 +401,59 @@ def test_epoching():
             spk_epochs = spk.epoch(events, backend='numba')
 
 
-def test_fractional_seconds_with_integer_events():
-    from pylabianca.spikes import concatenate_spikes
+@pytest.mark.parametrize('backend', ['numpy', 'numba'])
+def test_epoching_rejects_integer_events_with_float_seconds(backend):
+    spk = pln.Spikes([np.array([1]), np.array([0.975, 1.015])], sfreq=1.)
+    events = np.array([[1, 0, 7]])
 
+    with pytest.raises(ValueError, match='may use different time units'):
+        spk.epoch(events, backend=backend)
+
+
+def test_epoching_declared_event_time_units():
+    spk = pln.Spikes([np.array([0.975, 1.015])], sfreq=1.)
+    microseconds = np.dtype('float64', metadata={'sfreq': 1e6})
+    events = np.array([[1_000_000, 0, 7]], dtype=microseconds)
+
+    with pytest.raises(ValueError, match='units per second'):
+        spk.epoch(events)
+
+    seconds = np.dtype('int64', metadata={'sfreq': 1})
+    events = np.array([[1, 0, 7]], dtype=seconds)
+    backends = ['numpy', 'numba'] if has_numba() else ['numpy']
+    for backend in backends:
+        epochs = spk.epoch(events, tmin=-0.05, tmax=0.02, backend=backend)
+        np.testing.assert_allclose(epochs.time[0], [-0.025, 0.015])
+
+
+def test_epoching_integer_clock():
+    # 50 ms at 512 Hz includes sample 25 (48.8 ms), and excludes sample 26.
+    spk = pln.Spikes([np.array([125, 126])], sfreq=512)
+    events = np.array([[100, 0, 7]])
+    backends = ['numpy', 'numba'] if has_numba() else ['numpy']
+
+    for backend in backends:
+        epochs = spk.epoch(events, tmin=0., tmax=0.05, backend=backend)
+        np.testing.assert_array_equal(epochs.time[0], [25 / 512])
+
+
+def test_epoching_microsecond_timestamps():
+    # OSort spikes and Neuralynx events share a clock in microseconds.
+    event_time = 10_000_000
+    delays_us = np.array([49_999., 50_000.25, 50_001.])
+    spk = pln.Spikes([event_time + delays_us], sfreq=1e6)
+    events = np.array([[event_time, 0, 7]])
+    backends = ['numpy', 'numba'] if has_numba() else ['numpy']
+
+    for backend in backends:
+        epochs = spk.epoch(events, tmin=0., tmax=0.0500005, backend=backend)
+        np.testing.assert_allclose(epochs.time[0], delays_us[:2] / 1e6)
+
+
+def test_epoching_float_seconds():
     times = np.array([0.975123456, 1.015234567])
     spk = pln.Spikes([times, np.array([])], sfreq=1.)
-    events = np.array([[1, 0, 11], [3, 0, 6], [4, 0, 8]])
+    events = np.array([[1., 0, 11], [3., 0, 6], [4., 0, 8]])
     backends = ['numpy', 'numba'] if has_numba() else ['numpy']
 
     for backend in backends:
@@ -419,6 +466,12 @@ def test_fractional_seconds_with_integer_events():
     np.testing.assert_array_equal(kept.timestamps[0], times)
     assert kept.timestamps[1].size == 0
 
+
+def test_mixed_timestamp_frequencies():
+    from pylabianca.spikes import concatenate_spikes
+
+    times = np.array([0.975123456, 1.015234567])
+    spk = pln.Spikes([times], sfreq=1.)
     ticks = pln.Spikes([np.array([500000, 700000])], sfreq=1e6)
     joined = concatenate_spikes([spk, ticks], sort=False)
     np.testing.assert_allclose(joined.timestamps[-1], [0.5, 0.7])
