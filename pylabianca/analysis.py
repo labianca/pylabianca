@@ -718,10 +718,11 @@ def nested_groupby_apply(array, groupby, apply_fn=None):
         return apply_fn(array)
 
     if len(groupby) == 1:
-        return array.groupby(groupby[0]).apply(apply_fn)
+        return array.groupby(groupby[0]).map(apply_fn, shortcut=False)
     else:
-        return array.groupby(groupby[0]).apply(
-            nested_groupby_apply, groupby=groupby[1:], apply_fn=apply_fn)
+        return array.groupby(groupby[0]).map(
+            nested_groupby_apply, groupby=groupby[1:], apply_fn=apply_fn,
+            shortcut=False)
 
 
 # TODO: this could be changed and used with apply_dict / dict_apply
@@ -900,7 +901,9 @@ def dict_to_xarray(data, dim_name='cell', select=None, ses_coord='sub',
                 filler = np.full(shape, missing, dtype=dtype)
                 arr.coords[coord_name] = (dims, filler)
 
-    arr = xr.concat(arr_list, dim=dim_name, combine_attrs='override')
+    arr = xr.concat(
+        arr_list, dim=dim_name, coords='different', compat='equals',
+        combine_attrs='override')
     return arr
 
 
