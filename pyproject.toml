@@ -24,7 +24,7 @@ dependencies = [
     "h5io",
     "h5py",
     "xlrd",
-    "xarray"
+    "xarray >= 0.14.1"
 ]
 
 classifiers = [
