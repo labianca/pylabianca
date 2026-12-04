@@ -531,6 +531,28 @@ def test_add_highlights():
     assert checks[1].sum() == 2
 
 
+@pytest.mark.parametrize('pvals', [
+    np.array([.012, .085]),
+    [.012, .085],
+    (.012, .085),
+    pd.Series([.012, .085], index=[10, 20]),
+])
+def test_add_highlights_array_like_pvals(pvals):
+    times = np.linspace(0, 1, 101)
+    masks = [(times > .2) & (times < .35),
+             (times > .65) & (times < .8)]
+    fig, ax = plt.subplots()
+    ax.plot(times, np.ones_like(times))
+
+    returned = pln.viz.add_highlights(times, masks, pvals, ax=ax)
+
+    assert returned is ax
+    assert len(ax.texts) == 1
+    checks = compare_box_ranges(ax, ((.2, .35), (.65, .8)))
+    assert checks[0].sum() == 2  # Shading and bottom bar.
+    assert checks[1].sum() == 0
+
+
 def test_plot_shaded_col_row_facets():
     """Test col and row faceting in plot_shaded."""
     # Create test data with multiple dimensions
