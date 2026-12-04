@@ -1067,15 +1067,15 @@ def add_highlights(arr, clusters, pvals, p_threshold=0.05, ax=None,
         if present, or from the last dimension otherwise. A NumPy array
         supplies the x coordinates directly as a one-dimensional vector.
     clusters : list of numpy.ndarray
-        One boolean mask per cluster. Each True entry marks an x
+        One boolean mask per cluster. Each ``True`` entry marks an x
         coordinate in ``arr`` that belongs to that cluster.
-    pvals : array_like of shape (n_clusters,) or None
+    pvals : array_like of shape (n_clusters,) or ``None``
         One p value per cluster, in the same order as ``clusters``.
-        If None, the function returns immediately.
+        If ``None``, the function returns immediately.
     p_threshold : float
         Alpha significance threshold. Clusters with p value below this
         threshold will be shown.
-    ax : matplotlib.Axes | None
+    ax : matplotlib.Axes | ``None``
         Axis to plot to. If ``None``, use the current axes, creating one
         only if needed.
     min_pval : float
@@ -1083,7 +1083,8 @@ def add_highlights(arr, clusters, pvals, p_threshold=0.05, ax=None,
         ``p < min_pval``.
         This affects formatting only, not the p values or significance
         threshold. Can be used to match the test's p-value resolution,
-        when p = 0. was returned by the permutation test, for example.
+        when ``p = 0.`` was returned by the permutation test, for
+        example.
     bottom_extend : bool
         Whether to extend the lower limits of y axis when adding bottom
         significance bars. Defaults to ``True``.
@@ -1092,7 +1093,7 @@ def add_highlights(arr, clusters, pvals, p_threshold=0.05, ax=None,
         cluster. Defaults to ``True``.
     pval_fontsize : int
         Font size of the p value labels.
-    text_props : dict | None
+    text_props : dict | ``None``
         Appearance of the box around each p value label. For example,
         ``{'facecolor': 'yellow'}`` gives the boxes a yellow background.
         Accepts Matplotlib ``bbox`` properties. The default is a rounded
@@ -1100,8 +1101,9 @@ def add_highlights(arr, clusters, pvals, p_threshold=0.05, ax=None,
 
     Returns
     -------
-    ax : matplotlib.Axes | None
-        The axes used for the highlights, or None if ``pvals`` is None.
+    ax : matplotlib.Axes | ``None``
+        The axes used for the highlights, or ``None`` when ``pvals``
+        is ``None``.
     """
     import matplotlib.pyplot as plt
     from borsar.viz import highlight
