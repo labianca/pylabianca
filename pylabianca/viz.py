@@ -1057,19 +1057,21 @@ def _create_mask_from_window_str(window, frate):
 def add_highlights(arr, clusters, pvals, p_threshold=0.05, ax=None,
                    min_pval=0.001, bottom_extend=True, pval_text=True,
                    pval_fontsize=10, text_props=None):
-    """Highlight significant clusters along the selected x coordinate.
+    """Shade significant clusters and optionally label their p values.
 
     Parameters
     ----------
     arr : xarray.DataArray | numpy.ndarray
-        For a DataArray with a ``time`` dimension, use its coordinate.
-        Otherwise, use the last dimension's coordinate. A NumPy input is
-        a one-dimensional vector of x coordinates.
+        Supplies the x coordinate for each point in the cluster masks.
+        For a DataArray, coordinates come from the ``time`` dimension
+        if present, or from the last dimension otherwise. A NumPy array
+        supplies the x coordinates directly as a one-dimensional vector.
     clusters : list of numpy.ndarray
-        One-dimensional boolean cluster masks aligned with the selected
-        x coordinate.
-    pvals : array_like, shape (n_clusters,)
-        Cluster p values in the same order as ``clusters``.
+        One boolean mask per cluster. Each True entry marks an x
+        coordinate in ``arr`` that belongs to that cluster.
+    pvals : array_like of shape (n_clusters,) or None
+        One p value per cluster, in the same order as ``clusters``.
+        If None, the function returns immediately.
     p_threshold : float
         Alpha significance threshold. Clusters with p value below this
         threshold will be shown.
@@ -1077,27 +1079,29 @@ def add_highlights(arr, clusters, pvals, p_threshold=0.05, ax=None,
         Axis to plot to. If ``None``, use the current axes, creating one
         only if needed.
     min_pval : float
-        Display cutoff: smaller p values are labeled ``p < min_pval``.
+        P value display cutoff: smaller p values are labeled
+        ``p < min_pval``.
         This affects formatting only, not the p values or significance
-        threshold. Match it to the procedure's p-value resolution,
-        including permutation counting and the two-sided convention.
+        threshold. Can be used to match the test's p-value resolution,
+        when p = 0. was returned by the permutation test, for example.
     bottom_extend : bool
         Whether to extend the lower limits of y axis when adding bottom
         significance bars. Defaults to ``True``.
     pval_text : bool
-        Whether to add p value text boxes to respective cluster ranges in the
-        plot. Defaults to ``True``.
-    text_props : dict | None
-        Box style passed as ``bbox`` to ``Axes.text``. Defaults to
-        ``{'boxstyle': 'round', 'facecolor': 'white', 'alpha': 0.75,
-        'edgecolor': 'gray'}``.
+        Whether to show a box with the p value for each highlighted
+        cluster. Defaults to ``True``.
     pval_fontsize : int
-        Font size for the p value text.
+        Font size of the p value labels.
+    text_props : dict | None
+        Appearance of the box around each p value label. For example,
+        ``{'facecolor': 'yellow'}`` gives the boxes a yellow background.
+        Accepts Matplotlib ``bbox`` properties. The default is a rounded
+        white box with a gray edge and an alpha of 0.75.
 
     Returns
     -------
-    ax : matplotlib.Axes
-        Axis with the plot.
+    ax : matplotlib.Axes | None
+        The axes used for the highlights, or None if ``pvals`` is None.
     """
     import matplotlib.pyplot as plt
     from borsar.viz import highlight
