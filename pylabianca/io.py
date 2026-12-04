@@ -6,6 +6,7 @@ from warnings import warn
 import numpy as np
 import pandas as pd
 
+from .nwb_io import read_events_nwb, read_intervals_nwb, read_nwb  # noqa: F401
 from .spikes import SpikeEpochs, Spikes
 from .utils import _deal_with_picks, _get_trial_boundaries
 
@@ -730,7 +731,8 @@ def read_events_neuralynx(path, events_file='Events.nev', format='dataframe',
         If ``format ="dataframe"``: dataframe containing event times (wrt the
         recording start), trigger values and timestamps. If ``format="mne"``:
         n_events by 3 array in mne-python format (first column - timestamps,
-        last columns - trigger values).
+        last columns - trigger values). The array stores integer microsecond
+        timestamps with ``sfreq=1e6`` in its dtype metadata.
     '''
     from .neuralynx_io import load_nev, load_ncs
 
@@ -798,7 +800,8 @@ def read_events_neuralynx(path, events_file='Events.nev', format='dataframe',
         events = events.infer_objects()
 
     elif format == 'mne':
-        events = np.zeros((n_events, 3), dtype='int64')
+        dtype = np.dtype('int64', metadata={'sfreq': 1e6})
+        events = np.zeros((n_events, 3), dtype=dtype)
         events[:, 0] = event_timestamps
         events[:, -1] = triggers
     else:
@@ -1031,7 +1034,11 @@ def _convert_spk_to_mm_matlab_format(spk):
     data['waveform'] = np.empty((n_units, 1), dtype='object')
 
     for idx in range(n_units):
-        data['timestamp'][idx, 0] = spk.timestamps[idx]
+        # OSort stores timestamps in microseconds.
+        times = spk.timestamps[idx]
+        if spk.sfreq != 1e6:
+            times = times * (1e6 / spk.sfreq)
+        data['timestamp'][idx, 0] = times
         data['waveform'][idx, 0] = spk.waveform[idx]
 
     return data

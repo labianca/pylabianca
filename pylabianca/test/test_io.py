@@ -82,6 +82,8 @@ def test_read_events_neuralynx():
     assert isinstance(events, np.ndarray)
     assert events.ndim == 2
     assert events.shape[1] == 3
+    assert events.dtype == np.int64
+    assert events.dtype.metadata['sfreq'] == 1e6
 
     events_df_actual = events_df.query('trigger >= 0')
     assert (events_df_actual.timestamp.values == events[:, 0]).all()

@@ -1,8 +1,31 @@
 # Spike data formats
 
-Pylabianca natively reads Osort, Combinato and FieldTrip data formats.
+Pylabianca reads OSort, Combinato, FieldTrip and NWB spike data.
 Other formats can be easily read via python [neo](https://neo.readthedocs.io/en/latest/) package. An example of reading spike data from Plexon `.nex` file (NeuroExplorer) using neo can be found [here](doc/spike-triggered_analysis.ipynb).
 Support for other formats will be added in future. If there is a file format you would like to read directly to pylabianca, without using neo - drop us an issue on GitHub!
+
+## Neurodata Without Borders (NWB)
+
+Pylabianca uses PyNWB to read NWB 2.x HDF5 files. Install PyNWB in the
+Python environment where you use pylabianca with
+`python -m pip install "pynwb>=2.3"`.
+
+```python
+import pylabianca as pln
+
+spk = pln.io.read_nwb(fname)
+events, description = pln.io.read_events_nwb(fname, return_description=True)
+intervals = pln.io.read_intervals_nwb(fname, table="trials")
+```
+
+- `spk` contains sorted spike times in seconds (`sfreq=1`) and unit metadata
+  in `spk.cellinfo`. Pass `waveform=True` to load single-electrode waveforms.
+- `events` has rows of `[time_in_seconds, 0, code]` ready for
+  `spk.epoch(events)`. The default acquisition series is named `events`.
+  Use `series=` to choose another. `description` is the series description.
+- `intervals` is a pandas DataFrame with interval IDs, start and stop times in
+  seconds, and any extra columns from the selected table. The default table
+  is `trials`.
 
 ## FieldTrip data format
 The format used by fieldtrip is described in more detail in [the FieldTrip spike analysis tutorial](https://www.fieldtriptoolbox.org/tutorial/spike/).

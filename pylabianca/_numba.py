@@ -52,7 +52,7 @@ def numba_compare_times(spk, cell_idx1, cell_idx2, spk2=None):
     times1 = (spk.timestamps[cell_idx1] / spk.sfreq).astype('float64')
 
     use_spk = spk if spk2 is None else spk2
-    times2 = (use_spk.timestamps[cell_idx2] / spk.sfreq).astype('float64')
+    times2 = (use_spk.timestamps[cell_idx2] / use_spk.sfreq).astype('float64')
     distances = np.zeros(len(times1), dtype='float64')
 
     res = _numba_compare_times(times1, times2, distances)
@@ -244,7 +244,7 @@ def _epoch_spikes_numba(spike_times, event_times, event_tmin, event_tmax,
 
     num_spikes = len(spike_times)
 
-    if num_spikes == 0:
+    if num_spikes == 0 or len(event_times) == 0:
         return np.array(trial_ids), np.array(epoch_spike_times)
 
     start_idx = 0
@@ -261,7 +261,9 @@ def _epoch_spikes_numba(spike_times, event_times, event_tmin, event_tmax,
         start_time = event_tmin[trial_idx]
         end_time = event_tmax[trial_idx]
 
-        if spike_times[current_idx] >= start_time:
+        if start_idx >= num_spikes:
+            break
+        if current_idx >= num_spikes or spike_times[current_idx] >= start_time:
             current_idx = start_idx
 
         # Find the first spike within the event limits
