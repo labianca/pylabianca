@@ -2,12 +2,7 @@ import numpy as np
 import pylabianca as pln
 import pytest
 
-from pylabianca.utils import download_test_data, get_data_path, has_numba
-
-
-download_test_data()
-data_dir = get_data_path()
-ft_data = pln.utils.get_fieldtrip_data()
+from pylabianca.utils import has_numba
 
 
 def simple_acorr_hist(times, bins):
@@ -26,53 +21,80 @@ def simple_xcorr_hist(times1, times2, bins):
     return hist
 
 
-def test_xcorr():
+def test_xcorr_matches_all_pairs_on_fieldtrip_recording():
+    """Count the same spike pairs per lag bin as a full time-difference matrix."""
     _has_numba = has_numba()
     if _has_numba:
         from pylabianca._numba import (_xcorr_hist_auto_numba,
                                        _xcorr_hist_cross_numba)
 
-    spk = pln.io.read_plexon_nex(ft_data)
+    spk = pln.io.read_plexon_nex(pln.utils.get_fieldtrip_data(), waveform=False)
     spk_ep = spk.to_epochs()
-
-    # read and select
-    picks = [name for name in spk.cell_names if '_wf' in name]
-    spk.pick_cells(picks)
 
     step = 0.01
     bins = np.arange(-0.2, 0.2, step=step) + (step / 2)
 
-    # auto-correlation
-    times = spk_ep.time[1][:1000]
-    hist = pln.spike_distance._xcorr_hist_auto_py(times, bins)
-    hist2 = simple_acorr_hist(times, bins)
-
-    assert (hist == hist2).all()
+    # Limit the reference matrices to 1,000 spikes per neuron.
+    times1 = spk_ep.time[1][:1000]
+    times2 = spk_ep.time[3][:1000]
+    expected_auto = simple_acorr_hist(times1, bins)
+    expected_cross = simple_xcorr_hist(times1, times2, bins)
+    np.testing.assert_array_equal(
+        pln.spike_distance._xcorr_hist_auto_py(times1, bins), expected_auto)
+    np.testing.assert_array_equal(
+        pln.spike_distance._xcorr_hist_cross_py(times1, times2, bins),
+        expected_cross)
 
     if _has_numba:
-        hist3 = _xcorr_hist_auto_numba(times, bins)
-        assert (hist2 == hist3).all()
+        np.testing.assert_array_equal(
+            _xcorr_hist_auto_numba(times1, bins), expected_auto)
+        np.testing.assert_array_equal(
+            _xcorr_hist_cross_numba(times1, times2, bins), expected_cross)
 
         times_full = spk_ep.time[1]
         hist_full1 = pln.spike_distance._xcorr_hist_auto_py(times_full, bins)
         hist_full2 = _xcorr_hist_auto_numba(times_full, bins)
-        assert (hist_full1 == hist_full2).all()
+        np.testing.assert_array_equal(hist_full1, hist_full2)
 
-    # cross-correlation
-    times1 = spk_ep.time[1][:1000]
-    times2 = spk_ep.time[3][:1000]
-    hist1 = simple_xcorr_hist(times1, times2, bins)
-    hist2 = pln.spike_distance._xcorr_hist_cross_py(times1, times2, bins)
 
-    # for some reason sometimes one spike gets in the adjacent bin
-    assert (hist1 == hist2).mean() > 0.95
+@pytest.mark.parametrize('backend', ['numpy', 'numba'])
+def test_xcorr_counts_simultaneous_spikes_across_neurons(backend):
+    """Coincidences count across neurons, while self-pairs are excluded within A."""
+    if backend == 'numba' and not has_numba():
+        pytest.skip('numba is not installed')
 
-    if _has_numba:
-        hist3 = _xcorr_hist_cross_numba(times1, times2, bins)
-        assert (hist2 == hist3).mean() > 0.95
+    spikes = pln.Spikes([np.array([100, 105, 200, 300]),
+                         np.array([100, 200, 305])], sfreq=1000.)
+    bins = np.array([-7.5, -2.5, 2.5, 7.5]) / 1000
+
+    # A and B coincide at 100 and 200 ms. The other pairs are 5 ms apart.
+    cross = spikes.xcorr(0, 1, bins=bins, backend=backend)
+    np.testing.assert_array_equal(cross.values[0], [1, 2, 1])
+
+    # Within A, the 100 and 105 ms spikes contribute once in each direction.
+    auto = spikes.xcorr(0, 0, bins=bins, backend=backend)
+    np.testing.assert_array_equal(auto.values[0], [1, 0, 1])
+
+
+@pytest.mark.parametrize('backend', ['numpy', 'numba'])
+def test_xcorr_lag_sign_follows_pair_order(backend):
+    """When B follows A by 5 ms, reversing the pair moves the peak to −5 ms."""
+    if backend == 'numba' and not has_numba():
+        pytest.skip('numba is not installed')
+
+    times_a = np.array([100, 200, 300])
+    spikes = pln.Spikes([times_a, times_a + 5], sfreq=1000.,
+                        cell_names=['A', 'B'])
+    bins = np.array([-7.5, -2.5, 2.5, 7.5]) / 1000
+    hist = spikes.xcorr(['A', 'B'], ['B', 'A'], bins=bins, backend=backend)
+
+    np.testing.assert_allclose(hist.lag.values, [-0.005, 0., 0.005])
+    np.testing.assert_array_equal(hist.sel(cell='A x B'), [0, 0, 3])
+    np.testing.assert_array_equal(hist.sel(cell='B x A'), [3, 0, 0])
 
 
 def test_xcorr_lag_coordinates_are_bin_centers():
+    """Each trial's peak is labelled with the center of the bin containing its lag."""
     time = [np.array([0., 0.]), np.array([0.1, 0.1])]
     trial = [np.array([0, 1]), np.array([0, 1])]
     spk = pln.SpikeEpochs(
