@@ -462,35 +462,36 @@ def _xcorr_hist_auto_py(times, bins, batch_size=1_000):
     return counts
 
 
-def _xcorr_hist_cross_py(times, times2, bins, batch_size=1_000):
+def _xcorr_hist_cross_py(times, times2, bins, batch_size=65_536):
     '''Histogram time differences between two sorted spike trains.'''
-    n_times = times.shape[0]
-    n_times2 = times2.shape[0]
-    min_lag, max_lag = bins[0], bins[-1]
-    distances = list()
-    n_bins = len(bins) - 1
-    counts = np.zeros(n_bins, dtype=int)
+    batch_size = max(1, batch_size)
+    if times.size * times2.size <= min(256, batch_size):
+        lags = times2[:, None] - times
+        return np.histogram(lags, bins)[0]
 
-    first = 0
-    in_batch = 0
+    # Find candidate spikes in train 2 for each spike in train 1. Round the
+    # lag limits and their sums outwards so a lag rounded onto a bin edge by
+    # subtraction is included. np.histogram uses the original edges below.
+    lag_dtype = np.result_type(times, times2)
+    if not np.issubdtype(lag_dtype, np.floating):
+        lag_dtype = np.float64
+    limits = np.array([bins[0], bins[-1]], dtype=lag_dtype)
+    outwards = np.array([-np.inf, np.inf], dtype=lag_dtype)
+    lower, upper = np.nextafter(limits, outwards)
+    centers = times.astype(lag_dtype, copy=False)
+    first = np.searchsorted(times2, np.nextafter(centers + lower, -np.inf))
+    stop = np.searchsorted(times2, np.nextafter(centers + upper, np.inf),
+                           side='right')
 
-    for idx1 in range(n_times):
-        time1 = times[idx1]
-
-        while first < n_times2 and times2[first] - time1 < min_lag:
-            first += 1
-
-        for idx2 in range(first, n_times2):
-            distance = times2[idx2] - time1
-            if distance > max_lag:
-                break
-            distances.append(distance)
-            in_batch += 1
-
-        if in_batch >= batch_size or idx1 == (n_times - 1):
-            these_counts, _ = np.histogram(distances, bins)
-            counts += these_counts
-            in_batch = 0
-            distances = list()
-
+    # Lay the candidate pairs end to end, grouped by the spike in train 1.
+    # Each group's exclusive end maps to its stop index in train 2, so the
+    # difference maps every position in that group back to a train-2 index.
+    group_ends = np.cumsum(stop - first, dtype=np.int64)
+    offsets = stop - group_ends
+    counts = np.zeros(len(bins) - 1, dtype=int)
+    for start in range(0, group_ends[-1], batch_size):
+        positions = np.arange(start, min(start + batch_size, group_ends[-1]))
+        idx1 = np.searchsorted(group_ends, positions, side='right')
+        idx2 = positions + offsets[idx1]
+        counts += np.histogram(times2[idx2] - times[idx1], bins)[0]
     return counts

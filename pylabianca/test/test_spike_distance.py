@@ -22,6 +22,19 @@ def simple_xcorr_hist(times1, times2, bins):
     return hist
 
 
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+def test_numpy_cross_hist_counts_pairs_across_batches(dtype):
+    # Subtracting -1 from tiny rounds to 1, exactly the final bin edge.
+    # Adding that edge to -1 gives zero, so an exact search would miss tiny.
+    tiny = np.finfo(dtype).eps / 4
+    a = np.array([-4, -1, -1, 0, 1, 5], dtype=dtype)
+    b = np.array([-1, -tiny, 0, tiny, tiny, 1, 2], dtype=dtype)
+    bins = np.array([-1., -0.75, 0., 0.25, 1.])
+    expected = simple_xcorr_hist(a, b, bins)
+    observed = pln.spike_distance._xcorr_hist_cross_py(a, b, bins, batch_size=3)
+    assert_array_equal(observed, expected)
+
+
 def test_xcorr_matches_all_pairs_on_fieldtrip_recording():
     """Count the spike pairs per lag bin as a full time-difference matrix."""
     _has_numba = has_numba()
