@@ -80,130 +80,73 @@ def _numba_compare_times(times1, times2, distances):
 
 
 @njit(cache=True)
-def _xcorr_hist_auto_numba(times, bins, batch_size=1_000):
-    '''Compute auto-correlation histogram for a single cell.
-
-    [a little more about memory efficiency and using monotonic relationship to
-     our advantage etc.]'''
-    n_times = times.shape[0]
-    distances = [0.01]
-    n_bins = len(bins) - 1
+def _xcorr_hist_auto_numba(times, bins):
+    '''Compute the autocorrelation histogram of a sorted spike train.'''
     max_lag = max(abs(bins[0]), abs(bins[-1]))
-    counts = np.zeros(n_bins, dtype='int')
+    counts = np.zeros(len(bins) - 1, dtype='int')
 
-    in_batch = 0
-    for idx1 in range(n_times):
-        time1 = times[idx1]
+    for idx1, time1 in enumerate(times):
+        for idx2 in range(idx1 + 1, len(times)):
+            lag = times[idx2] - time1
+            if lag > max_lag:
+                break
 
-        # move forward till we fall out of max_lag
-        max_lag_ok = True
-        idx2 = idx1
-        while max_lag_ok and idx2 < (n_times - 1):
-            idx2 += 1
-            distance = times[idx2] - time1
-            max_lag_ok = distance <= max_lag
-
-            if max_lag_ok:
-                distances.append(distance)
-                distances.append(-distance)
-                in_batch += 2
-
-        if in_batch >= batch_size + 1 or idx1 == (n_times - 1):
-            these_counts, _ = numba_histogram(distances[1:], bins)
-            counts += these_counts
-            in_batch = 0
-            distances = [0.01]
+            # Each pair of distinct spikes contributes in both directions.
+            _count_lag(counts, lag, bins)
+            _count_lag(counts, -lag, bins)
 
     return counts
 
 
 @njit(cache=True)
-def _xcorr_hist_cross_numba(times, times2, bins, batch_size=1_000):
-    '''Compute cross-correlation histogram for a single cell.
-
-    [a little more about memory efficiency and using monotonic relationship to
-     our advantage etc.]'''
+def _xcorr_hist_cross_numba(times, times2, bins):
+    '''Compute cross-correlation histogram between two sorted spike trains.'''
     n_times = times.shape[0]
     n_times2 = times2.shape[0]
-    max_lag = max(abs(bins[0]), abs(bins[-1]))
-    distances = [0.01]
+    min_lag, max_lag = bins[0], bins[-1]
     n_bins = len(bins) - 1
     counts = np.zeros(n_bins, dtype='int')
 
-    tm_idx_low = 0
-    tm_idx_high = 1
-    in_batch = 0
+    first = 0
 
     for idx1 in range(n_times):
         time1 = times[idx1]
 
-        # move forward till tm_idx_high
-        new_tm_idx_low = tm_idx_low
-        for idx2 in range(tm_idx_low, tm_idx_high):
-            if not idx1 == idx2:
-                distance = times2[idx2] - time1
+        while first < n_times2 and times2[first] - time1 < min_lag:
+            first += 1
 
-                if distance < -max_lag:
-                    new_tm_idx_low = idx2
-                else:
-                    distances.append(distance)
-                    in_batch += 1
-
-        tm_idx_low = new_tm_idx_low
-        max_lag_ok = True
-        while max_lag_ok and idx2 < (n_times2 - 1):
-            idx2 += 1
-            if not idx1 == idx2:
-                distance = times2[idx2] - time1
-                max_lag_ok = distance <= max_lag
-
-                if max_lag_ok:
-                    tm_idx_high = idx2
-                    distances.append(distance)
-                    in_batch += 1
-
-        if in_batch >= batch_size + 1 or idx1 == (n_times - 1):
-            these_counts, _ = numba_histogram(distances[1:], bins)
-            counts += these_counts
-            in_batch = 0
-            distances = [0.01]
+        for idx2 in range(first, n_times2):
+            distance = times2[idx2] - time1
+            if distance > max_lag:
+                break
+            _count_lag(counts, distance, bins)
 
     return counts
 
 
 @njit(cache=True)
 def compute_bin(x, bin_edges):
-    '''Copied from https://numba.pydata.org/numba-examples/examples/density_estimation/histogram/results.html'''
-    # assuming uniform bins for now
-    n = bin_edges.shape[0] - 1
-    a_min = bin_edges[0]
-    a_max = bin_edges[-1]
-
-    # special case to mirror NumPy behavior for last bin
-    if x == a_max:
-        return n - 1 # a_max always in last bin
-
-    bin = int(n * (x - a_min) / (a_max - a_min))
-
-    if bin < 0 or bin >= n:
+    '''Find the histogram bin for x, including the rightmost edge.'''
+    n_bins = len(bin_edges) - 1
+    lower, upper = bin_edges[0], bin_edges[-1]
+    if not lower <= x <= upper:
         return None
-    else:
-        return bin
+    if x == upper:
+        return n_bins - 1
+
+    # Uniform bins allow a fast estimate. Check it against the actual edges
+    # because rounding near an edge or unequal bin widths can shift the index.
+    idx = int(n_bins * (x - lower) / (upper - lower))
+    if 0 <= idx < n_bins and bin_edges[idx] <= x < bin_edges[idx + 1]:
+        return idx
+    return np.searchsorted(bin_edges, x, side='right') - 1
 
 
 @njit(cache=True)
-def numba_histogram(a, bin_edges):
-    '''Copied from https://numba.pydata.org/numba-examples/examples/density_estimation/histogram/results.html'''
-    n_bins = len(bin_edges) - 1
-    hist = np.zeros(n_bins, dtype=np.intp)
-
-    # for x in a.flat:
-    for x in a:
-        bin = compute_bin(x, bin_edges)
-        if bin is not None:
-            hist[int(bin)] += 1
-
-    return hist, bin_edges
+def _count_lag(counts, lag, bins):
+    bin_idx = compute_bin(lag, bins)
+    if bin_idx is not None:
+        counts[int(bin_idx)] += 1
 
 
 @njit(cache=True)

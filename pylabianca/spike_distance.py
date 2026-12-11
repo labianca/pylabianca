@@ -231,6 +231,9 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
                bins=None, gauss_fwhm=None, backend='auto'):
     '''Compute cross-correlation histogram for each trial.
 
+    Lag is the spike time in the second cell minus that in the first cell.
+    Positive lags mean the first cell fired earlier.
+
     Parameters
     ----------
     spk : Spikes | SpikeEpochs
@@ -459,54 +462,36 @@ def _xcorr_hist_auto_py(times, bins, batch_size=1_000):
     return counts
 
 
-def _xcorr_hist_cross_py(times, times2, bins, batch_size=1_000):
-    '''Compute cross-correlation histogram for a single cell.
+def _xcorr_hist_cross_py(times, times2, bins, batch_size=65_536):
+    '''Histogram time differences between two sorted spike trains.'''
+    batch_size = max(1, batch_size)
+    if times.size * times2.size <= min(256, batch_size):
+        lags = times2[:, None] - times
+        return np.histogram(lags, bins)[0]
 
-    [a little more about memory efficiency and using monotonic relationship to
-     our advantage etc.]'''
-    n_times = times.shape[0]
-    n_times2 = times2.shape[0]
-    max_lag = max(np.abs(bins[[0, -1]]))
-    distances = list()
-    n_bins = len(bins) - 1
-    counts = np.zeros(n_bins, dtype=int)
+    # Find candidate spikes in train 2 for each spike in train 1. Round the
+    # lag limits and their sums outwards so a lag rounded onto a bin edge by
+    # subtraction is included. np.histogram uses the original edges below.
+    lag_dtype = np.result_type(times, times2)
+    if not np.issubdtype(lag_dtype, np.floating):
+        lag_dtype = np.float64
+    limits = np.array([bins[0], bins[-1]], dtype=lag_dtype)
+    outwards = np.array([-np.inf, np.inf], dtype=lag_dtype)
+    lower, upper = np.nextafter(limits, outwards)
+    centers = times.astype(lag_dtype, copy=False)
+    first = np.searchsorted(times2, np.nextafter(centers + lower, -np.inf))
+    stop = np.searchsorted(times2, np.nextafter(centers + upper, np.inf),
+                           side='right')
 
-    tm_idx_low = 0
-    tm_idx_high = 1
-    in_batch = 0
-
-    for idx1 in range(n_times):
-        time1 = times[idx1]
-
-        # move forward till tm_idx_high
-        new_tm_idx_low = tm_idx_low
-        for idx2 in range(tm_idx_low, tm_idx_high):
-            if not idx1 == idx2:
-                distance = times2[idx2] - time1
-
-                if distance < -max_lag:
-                    new_tm_idx_low = idx2
-                else:
-                    distances.append(distance)
-                    in_batch += 1
-
-        tm_idx_low = new_tm_idx_low
-        max_lag_ok = True
-        while max_lag_ok and idx2 < (n_times2 - 1):
-            idx2 += 1
-            if not idx1 == idx2:
-                distance = times2[idx2] - time1
-                max_lag_ok = distance <= max_lag
-
-                if max_lag_ok:
-                    tm_idx_high = idx2
-                    distances.append(distance)
-                    in_batch += 1
-
-        if in_batch >= batch_size or idx1 == (n_times - 1):
-            these_counts, _ = np.histogram(distances, bins)
-            counts += these_counts
-            in_batch = 0
-            distances = list()
-
+    # Lay the candidate pairs end to end, grouped by the spike in train 1.
+    # Each group's exclusive end maps to its stop index in train 2, so the
+    # difference maps every position in that group back to a train-2 index.
+    group_ends = np.cumsum(stop - first, dtype=np.int64)
+    offsets = stop - group_ends
+    counts = np.zeros(len(bins) - 1, dtype=int)
+    for start in range(0, group_ends[-1], batch_size):
+        positions = np.arange(start, min(start + batch_size, group_ends[-1]))
+        idx1 = np.searchsorted(group_ends, positions, side='right')
+        idx2 = positions + offsets[idx1]
+        counts += np.histogram(times2[idx2] - times[idx1], bins)[0]
     return counts
