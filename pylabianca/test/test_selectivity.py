@@ -533,56 +533,67 @@ def test_depth_of_selectivity():
     np.testing.assert_allclose(zero_avg.values, 0.0)
 
 
-def test_explained_variance_multiple_cells():
+@pytest.mark.parametrize('kind', ['eta', 'omega'])
+def test_explained_variance_multiple_cells(kind):
     frate = _get_frate()
-    n_cells = 3
-    cell_scaling = xr.DataArray(
-        [1.0, 1.4, 0.6], dims=['cell'], coords={'cell': np.arange(n_cells)}
-    )
-    frate_multi = frate.expand_dims(cell=cell_scaling.cell) * cell_scaling
+    second = frate.copy()
+    second.values[[0, 3], 0] = np.nan
+    second.values[5:, 1] = np.nan  # Only two groups at this time point.
+    cells = xr.IndexVariable('cell', ['first', 'second'])
+    data = xr.concat([frate, second], dim=cells).transpose('time', 'trial', 'cell')
+    # Drop one label across both cells, independently of missing rates.
+    labels = data.cond.values.astype(object)
+    labels[1] = None
+    data = data.assign_coords(cond=('trial', labels))
 
-    eta = pln.selectivity.explained_variance(frate_multi, 'cond', kind='eta')
-    omega = pln.selectivity.explained_variance(
-        frate_multi, 'cond', kind='omega')
+    result = pln.explained_variance(data, 'cond', kind=kind)
+    expected = []
+    for time in data.time:
+        row = []
+        for cell in data.cell:
+            rates = data.sel(time=time, cell=cell)
+            groups = [rates.values[labels == label] for label in 'ABC']
+            valid = [g[np.isfinite(g)] for g in groups if np.isfinite(g).any()]
+            row.append(_effect_size_from_f_statistic(*valid, kind=kind))
+        expected.append(row)
 
-    eta_single = pln.selectivity.explained_variance(frate, 'cond', kind='eta')
-    omega_single = pln.selectivity.explained_variance(
-        frate, 'cond', kind='omega')
+    assert result.dims == ('time', 'cell')
+    xr.testing.assert_identical(result.cell, data.cell)
+    xr.testing.assert_identical(result.time, data.time)
+    np.testing.assert_allclose(result, expected)
 
-    eta_expected = xr.concat([eta_single] * n_cells, dim='cell')
-    eta_expected = eta_expected.assign_coords(cell=frate_multi.cell)
-    omega_expected = xr.concat([omega_single] * n_cells, dim='cell')
-    omega_expected = omega_expected.assign_coords(cell=frate_multi.cell)
 
-    xr.testing.assert_allclose(eta, eta_expected)
-    xr.testing.assert_allclose(omega, omega_expected)
-    assert eta.dims == ('cell', 'time')
-    assert omega.dims == ('cell', 'time')
+@pytest.mark.parametrize('kind', ['eta', 'omega'])
+def test_explained_variance_undefined(kind):
+    frate = _get_frate().isel(time=0)
+    constant = xr.full_like(frate, 0.1)
+    one_group = frate.where(frate.cond == 'A')
+    no_labels = frate.assign_coords(cond=('trial', [np.nan] * frate.size))
+    for arr in (constant, one_group, no_labels):
+        result = pln.explained_variance(arr, 'cond', kind=kind)
+        assert np.isnan(result.item())
+        assert result.name == f'{kind} squared'
+
+    # One trial per category leaves no residual degrees of freedom for omega.
+    singletons = frate.isel(trial=[0, 3, 5])
+    result = pln.explained_variance(singletons, 'cond', kind=kind)
+    if kind == 'omega':
+        assert np.isnan(result.item())
+    else:
+        assert result.item() == pytest.approx(1.0)
 
 
 def test_depth_of_selectivity_multiple_cells():
-    trial_groups = np.array(['A', 'A', 'B', 'B', 'C', 'C'])
-    data = np.array([
-        [6.0, 4.0], [6.0, 4.0], [0.0, 4.0],
-        [0.0, 4.0], [0.0, 4.0], [0.0, 4.0]
-    ])
     frate = xr.DataArray(
-        data, dims=['trial', 'cell'],
-        coords={'cond': ('trial', trial_groups), 'cell': [0, 1]}
+        [[6., 4., 0., 1.], [6., 4., 0., 1.], [0., 4., 0., np.nan],
+         [0., 4., 0., np.nan], [0., 4., 0., 2.], [0., 4., 0., 2.]],
+        dims=['trial', 'cell'],
+        coords={'cond': ('trial', list('AABBCC')),
+                'cell': ['selective', 'uniform', 'silent', 'incomplete']}
     )
-
-    dos, avg = pln.selectivity.depth_of_selectivity(frate, 'cond')
-    expected = xr.DataArray(
-        [1.0, 0.0], dims=['cell'], coords={'cell': frate.cell}
-    )
-
+    dos, avg = pln.depth_of_selectivity(frate, 'cond')
+    expected = xr.DataArray([1., 0., 0., np.nan], dims='cell',
+                            coords={'cell': frate.cell})
     xr.testing.assert_allclose(dos, expected)
     assert avg.dims == ('cond', 'cell')
-
-    zeros = xr.DataArray(
-        np.zeros((trial_groups.size, 2)), dims=['trial', 'cell'],
-        coords={'cond': ('trial', trial_groups), 'cell': [0, 1]}
-    )
-    zero_dos, zero_avg = pln.selectivity.depth_of_selectivity(zeros, 'cond')
-    xr.testing.assert_allclose(zero_dos, xr.zeros_like(expected))
-    np.testing.assert_allclose(zero_avg.values, 0.0)
+    np.testing.assert_allclose(avg, frate.values[::2])

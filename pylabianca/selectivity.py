@@ -2,7 +2,6 @@ from numbers import Real
 
 import numpy as np
 import pandas as pd
-import xarray as xr
 
 from .analysis import nested_groupby_apply
 from .utils import (dataarray_from_template, find_nested_dims,
@@ -10,91 +9,89 @@ from .utils import (dataarray_from_template, find_nested_dims,
                     assign_session_coord)
 
 
-# TODO: ensure same ``frate`` explanation for all functions
-#         Xarray with spike rate  or spike density containing ``'cell'``,
-#        ``'trial'`` and ``'time'`` dimensions.
-#       - obtained with SpikeEpochs.spike_rate or SpikeEpochs.spike_density
-#       - dimensions: ..., ..., ...
-# TODO: make more universal (do not require 'time' and 'trial' dimensions)
 def explained_variance(frate, groupby, kind='omega'):
-    """Calculate percentage of explained variance (PEV) effect size.
+    """Calculate the fraction of firing-rate variance explained by a category.
 
     Parameters
     ----------
     frate : xarray.DataArray
-        Firing rate data.
+        Firing rates with a ``trial`` dimension. Pass multiple cells or time
+        points together to compute the effect size independently for each.
     groupby : str
-        Name of the grouping variable. It is assumed that the variable is
-        categorical with at least two levels and is specified as a coordinate
-        for the trial dimension.
-    kind : str
-        Type of effect size to calculate. Can be either 'omega' or 'eta' for
-        omega squared and eta squared respectively.
+        Categorical coordinate along ``trial``. Trials with missing labels
+        or firing rates are omitted at each cell and time point.
+    kind : {'omega', 'eta'}
+        Return omega squared (default) or eta squared.
 
     Returns
     -------
     es : xarray.DataArray
-        Explained variance effect size.
+        Effect size with all input dimensions except ``trial``. The result
+        is NaN where fewer than two groups have data or the total variance
+        is zero. Omega squared also requires residual degrees of freedom.
     """
     assert kind in ('omega', 'eta'), 'kind must be either "omega" or "eta"'
-    is_omega = kind == 'omega'
 
-    global_avg = frate.mean(dim='trial')
-    groups, per_group = np.unique(frate.coords[groupby], return_counts=True)
-    n_groups = len(groups)
+    labeled = frate[groupby].notnull()
+    if not labeled.all().item():
+        frate = frate.isel(trial=labeled)
+        if frate.sizes['trial'] == 0:
+            return (frate.sum(dim='trial') * np.nan).rename(f'{kind} squared')
 
-    SS_total = ((frate - global_avg) ** 2).sum(dim='trial')
-    group_avg = frate.groupby(groupby).mean(dim='trial')
-    group_counts = xr.DataArray(
-        per_group, dims=[groupby], coords={groupby: groups}
-    )
-    SS_between = (group_counts * (group_avg - global_avg) ** 2).sum(dim=groupby)
+    # Shift the origin first so even inexact constants have zero variance.
+    frate = frate.astype(np.float64, copy=False)
+    shifted = frate - frate.min(dim='trial')
+    centered = shifted - shifted.mean(dim='trial')
+    grouped = centered.groupby(groupby)
+    group_counts = grouped.count(dim='trial')
+    n_groups = (group_counts > 0).sum(dim=groupby)
+    SS_between = (group_counts * grouped.mean(dim='trial') ** 2).sum(dim=groupby)
+    SS_total = (centered ** 2).sum(dim='trial')
 
-    if not is_omega:
+    if kind == 'eta':
         es = SS_between / SS_total
         es.name = 'eta squared'
     else:
-        within_group = (frate.groupby(groupby) - group_avg) ** 2
-        SS_within = within_group.sum(dim='trial')
-        df = n_groups - 1
-        n_trials = len(frate.coords['trial'])
-        MSE = SS_within / (n_trials - n_groups)
-        es = (SS_between - df * MSE) / (SS_total + MSE)
+        SS_within = (SS_total - SS_between).clip(min=0)
+        df_within = group_counts.sum(dim=groupby) - n_groups
+        MSE = SS_within / df_within.where(df_within > 0)
+        es = (SS_between - (n_groups - 1) * MSE) / (SS_total + MSE)
         es.name = 'omega squared'
 
-    return es
+    return es.where(n_groups >= 2)
 
 
 def depth_of_selectivity(frate, groupby):
-    '''Compute depth of selectivity for given category.
+    """Compute depth of selectivity across stimulus categories.
 
     Parameters
     ----------
-    frate : xarray
-        Xarray with firing rate data.
+    frate : xarray.DataArray
+        Firing rates with a ``trial`` dimension. Pass multiple cells or time
+        points together to compute selectivity independently for each.
     groupby : str
-        Name of the dimension to group by and calculate depth of selectivity
-        for.
+        Categorical coordinate along ``trial`` with at least two levels.
 
     Returns
     -------
-    selectivity : xarray
-        Xarray with depth of selectivity.
-    '''
-
+    selectivity : xarray.DataArray or int
+        Depth of selectivity with all input dimensions except ``trial``.
+        A response of zero in every category gives zero selectivity (the
+        integer 0 for trial-only input). A missing category mean gives NaN.
+    avg_by_probe : xarray.DataArray
+        Mean firing rates for each category, with the grouping coordinate
+        replacing the ``trial`` dimension.
+    """
     avg_by_probe = frate.groupby(groupby).mean(dim='trial')
-    n_categories = avg_by_probe.coords[groupby].shape[0]
+    n_categories = avg_by_probe.sizes[groupby]
     r_max = avg_by_probe.max(dim=groupby)
 
-    singleton = r_max.shape == ()
-    if singleton and r_max.item() == 0:
+    if r_max.ndim == 0 and (avg_by_probe == 0).all().item():
         return 0, avg_by_probe
 
-    normalized = xr.where(r_max == 0, 0, avg_by_probe / r_max)
-    numerator = n_categories - normalized.sum(dim=groupby)
-    selectivity = xr.where(
-        r_max == 0, 0, numerator / (n_categories - 1)
-    )
+    # A silent cell has zero deficits in all categories.
+    deficits = (r_max - avg_by_probe) / r_max.where(r_max != 0, 1)
+    selectivity = deficits.sum(dim=groupby, skipna=False) / (n_categories - 1)
     selectivity.name = 'depth of selectivity'
 
     return selectivity, avg_by_probe

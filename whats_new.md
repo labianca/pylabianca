@@ -19,6 +19,8 @@
 
 <br/>
 
+* ENH: `pylabianca.selectivity.explained_variance()` and `depth_of_selectivity()` accept firing rates from multiple cells in one call. Both compute a separate value for each cell and time point. Silent cells have zero depth of selectivity. [PR #76](https://github.com/labianca/pylabianca/pull/76)
+* ENH: `pylabianca.io.read_nwb()` reads sorted spikes and optional single-electrode waveforms from NWB files. `read_events_nwb()` reads numeric event markers, and `read_intervals_nwb()` reads trial or other interval tables. All three use seconds on the NWB session clock. [PR #91](https://github.com/labianca/pylabianca/pull/91)
 * ENH: `Spikes` and `SpikeEpochs` can now be saved to FieldTrip data format. To maintain the input-output roundtrip (data saved and then read are identical) additional non-standard fields are added to the file when `.metadata` or `.cellinfo` are used. These additional fields should not conflict with using the file in FieldTrip.
 * ENH: `SpikeEpochs.spike_rate()` now has a `center_time` argument to allow firing rate time coordinate to be centered around zero (default is `center_time=False`).
 * ENH: `SpikeEpochs.spike_rate()` now has a `count` argument to return spike counts without normalizing by window length.
@@ -51,6 +53,7 @@ ENH: `pylabianca.stats.cluster_based_test()` no longer expects the observations 
 
 <br/>
 
+* FIX: `Spikes.xcorr()` and `SpikeEpochs.xcorr()` now count spike pairs that share an index in two different spike trains. Both the NumPy and Numba backends are faster. For a pair (A, B), positive lags mean that B fired after A. [PR #90](https://github.com/labianca/pylabianca/pull/90)
 * FIX: `pylabianca.analysis.xarray_to_dict()` used xarray `.groupby(session_coord)` to iterate over concatenated xarray and split it into dictionary of session name -> session xarray mappings. This had the unfortunate consequence of changing the order of sessions in the dictionary, if session order was not alphabetical in the concatenated xarray. Now `pylabianca.analysis.xarray_to_dict()` does not use `.groupby()` and preserves the order of sessions in the dictionary.
 * FIX: `pylabianca.decoding.run_decoding_array()` now constructs xarray fold coordinates correctly when using leave-one-out cross-validation with `n_splits='loo'`.
 * FIX: make `pylabianca.analysis.xarray_to_dict()` work also on arrays without cell x trial multi-dim coords (e.g. `('cell', 'trial')`), which are common after concatenating multiple sessions.
