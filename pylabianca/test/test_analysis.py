@@ -214,6 +214,34 @@ def test_xarr_dct_conversion():
     xarr_2 = pln.dict_to_xarray(x_dct2)
     assert (xarr == xarr_2).all().item()
 
+    # session information can live on a dimension other than cell
+    sessions = np.array(['beh-A01', 'beh-A02'])
+    choices = np.array([
+        ['left', 'right', 'left', 'right'],
+        ['right', 'right', 'left', 'left'],
+    ])
+    arr = xr.DataArray(
+        np.arange(sessions.size * 4).reshape(-1, 4),
+        dims=['session', 'trial'],
+        coords={
+            'trial': np.arange(4),
+            'sub': ('session', sessions),
+            'choice': (('session', 'trial'), choices),
+        },
+        name='reaction_time',
+    )
+    assert 'cell' not in arr.dims
+
+    arr_dct = pln.xarray_to_dict(arr)
+    assert list(arr_dct) == list(sessions)
+    for idx, ses in enumerate(sessions):
+        ses_arr = arr_dct[ses]
+        assert ses_arr.dims == ('session', 'trial')
+        assert ses_arr.shape == (1, 4)
+        assert ses_arr.coords['sub'].item() == ses
+        assert ses_arr.coords['choice'].dims == ('trial',)
+        assert (ses_arr.coords['choice'].values == choices[idx]).all()
+
     # for some reason performing a query will not work without
     # assigning a name to the DataArray
     # we test this here to be warned when this behavior is changed in xarray
@@ -312,6 +340,9 @@ def test_extract_data_and_aggregate():
     pattern = 'groupby coordinate cannot be cell x trial'
     with pytest.raises(ValueError, match=pattern):
         pln.aggregate(frates_sel_x, groupby='condition')
+
+    with pytest.raises(ValueError, match=pattern):
+        pln.aggregate(frates_sel_x, groupby=['condition', 'anat_region'])
 
     # but should work on a single xarray
     frates_agg_one = pln.aggregate(
@@ -456,6 +487,69 @@ def test_aggregate_per_cell():
             mask = groups == group_id
             avg = arr.data[cell_idx, mask].mean(axis=0)
             assert np.allclose(avg, agg_gave.data)
+
+
+@pytest.mark.skipif(
+    not pln.utils.has_numbagg(), reason="requires numbagg"
+)
+def test_aggregate_per_cell_backend_parity():
+    n_cells = 8
+    n_trials = 40
+    n_times = 60
+    arr = random_xarray(n_cells, n_trials, n_times, per_cell_coord=True)
+
+    cond = np.array(['A'] * 20 + ['B'] * 20)
+    cond = np.random.permutation(cond)
+    ifcorrect = np.ones(n_trials, dtype=bool)
+    incorrect_idx = np.random.choice(
+        n_trials, size=int(n_trials * 0.15), replace=False
+    )
+    ifcorrect[incorrect_idx] = False
+    arr = arr.assign_coords(cond=('trial', cond),
+                            ifcorrect=('trial', ifcorrect))
+
+    baseline_arr = arr.sel(time=slice(-0.5, 0.))
+    common_kwargs = dict(
+        groupby=['preferred', 'cond'],
+        select='ifcorrect == True',
+        zscore=baseline_arr,
+        baseline=(0.0, 0.25),
+        per_cell=True
+    )
+
+    agg_xarray = pln.aggregate(arr, backend='xarray', **common_kwargs)
+    agg_numba = pln.aggregate(arr, backend='numba', **common_kwargs)
+    xr.testing.assert_allclose(agg_numba, agg_xarray)
+
+
+@pytest.mark.skipif(
+    not pln.utils.has_numbagg(), reason="requires numbagg"
+)
+def test_aggregate_per_cell_backend_parity_dict():
+    arr1 = random_xarray(5, 30, 40, per_cell_coord=True)
+    arr2 = random_xarray(7, 30, 40, per_cell_coord=True)
+    arr_dct = {'A': arr1, 'B': arr2}
+
+    agg_xarray = pln.aggregate(
+        arr_dct, groupby='preferred', per_cell=True, backend='xarray'
+    )
+    agg_numba = pln.aggregate(
+        arr_dct, groupby='preferred', per_cell=True, backend='numba'
+    )
+    xr.testing.assert_allclose(agg_numba, agg_xarray)
+
+
+@pytest.mark.skipif(
+    not pln.utils.has_numbagg(), reason="requires numbagg"
+)
+def test_aggregate_per_cell_query_not_supported_in_numba_backend():
+    arr = random_xarray(4, 20, 30, per_cell_coord=True)
+    match = '`per_cell_query` is not implemented for backend="numba".'
+    with pytest.raises(NotImplementedError, match=re.escape(match)):
+        pln.aggregate(
+            arr, groupby='preferred', per_cell_query={'trial': 'preferred == 1'},
+            backend='numba'
+        )
 
 
 def test_zscore_xarray():

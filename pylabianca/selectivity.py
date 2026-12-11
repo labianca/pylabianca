@@ -5,8 +5,9 @@ import pandas as pd
 import xarray as xr
 
 from .analysis import nested_groupby_apply
-from .utils import (find_nested_dims, cellinfo_from_xarray,
-                    _inherit_metadata_from_xarray, assign_session_coord)
+from .utils import (dataarray_from_template, find_nested_dims,
+                    cellinfo_from_xarray, _inherit_metadata_from_xarray,
+                    assign_session_coord)
 
 
 # TODO: ensure same ``frate`` explanation for all functions
@@ -103,7 +104,7 @@ def depth_of_selectivity(frate, groupby):
 #           (important for t test interpretation for example)
 # TODO: change tail order to neg, pos?
 def compute_selectivity_continuous(frate, compare='image', n_perm=500,
-                                   n_jobs=1):
+                                   n_jobs=1, stat_fun='auto'):
     '''
     Compute population selectivity for specific experimental category.
 
@@ -121,6 +122,12 @@ def compute_selectivity_continuous(frate, compare='image', n_perm=500,
     n_jobs : int
         Number of parallel jobs. No parallel computation is done when
         ``n_jobs=1`` (default).
+    stat_fun : {'auto', 'kruskal'} | callable
+        Statistic used for selectivity testing. ``'auto'`` uses the current
+        default: independent t test for two groups and ANOVA F test for more
+        than two groups. ``'kruskal'`` uses the nonparametric Kruskal-Wallis H
+        statistic and positive-tail permutation thresholds. A callable can be
+        passed for custom statistics.
 
     Returns
     -------
@@ -139,7 +146,7 @@ def compute_selectivity_continuous(frate, compare='image', n_perm=500,
           present in the ``frate``)
     '''
     import xarray as xr
-    from .stats import permutation_test
+    from .stats import permutation_test, _resolve_stat_fun
 
     has_time = 'time' in frate.dims
 
@@ -151,45 +158,43 @@ def compute_selectivity_continuous(frate, compare='image', n_perm=500,
     # permutations
     # ------------
     arrs = [arr.values for _, arr in frate.groupby(compare)]
-    stat_name = 't value' if len(arrs) == 2 else 'F value'
-    stat_unit = stat_name[0]
+    stat_fun, tail, stat_name, stat_unit = _resolve_stat_fun(
+        stat_fun, n_groups=len(arrs))
     results = permutation_test(
         *arrs, paired=False, n_perm=n_perm,
-        return_pvalue=False, return_distribution=True, n_jobs=n_jobs)
+        return_pvalue=False, return_distribution=True, n_jobs=n_jobs,
+        stat_fun=stat_fun, tail=tail)
 
     # turn to xarray
     # --------------
-    cells = frate.cell.values
-
-    # perm
-    dims = ['perm'] + frate_dims[1:]
-    coords = {dim: frate.coords[dim].values.copy() for dim in frate_dims[1:]}
+    stat_dims = frate_dims[1:]
 
     if n_perm > 0:
-        results['dist'] = xr.DataArray(data=results['dist'], dims=dims,
-                                       coords=coords, name=stat_name)
+        results['dist'] = dataarray_from_template(
+            results['dist'], frate, ['perm'] + stat_dims,
+            coords={'perm': np.arange(results['dist'].shape[0])},
+            name=stat_name, inherit=False)
         use_data = results['stat']
     else:
         use_data = results
         results = dict()
 
-    # stat
-    results['stat'] = xr.DataArray(
-        data=use_data, dims=dims[1:], coords=coords, name=stat_name)
+    results['stat'] = dataarray_from_template(
+        use_data, frate, stat_dims, name=stat_name, inherit=False)
 
-    # thresh
     if n_perm > 0:
         if isinstance(results['thresh'], list) and len(results['thresh']) == 2:
-            # two-tail thresholds
-            dims2 = ['tail'] + dims[1:]
-            results['thresh'] = np.stack(results['thresh'], axis=0)
-            coords.update({'tail': ['pos', 'neg']})
+            thresh_data = np.stack(results['thresh'], axis=0)
+            thresh_dims = ['tail'] + stat_dims
+            thresh_coords = {'tail': ['pos', 'neg']}
         else:
-            dims2 = dims[1:]
-            coords.update({'tail': np.array('pos')})
+            thresh_data = results['thresh']
+            thresh_dims = stat_dims
+            thresh_coords = None
 
-        results['thresh'] = xr.DataArray(
-            data=results['thresh'], dims=dims2, coords=coords, name=stat_name)
+        results['thresh'] = dataarray_from_template(
+            thresh_data, frate, thresh_dims, coords=thresh_coords,
+            name=stat_name, inherit=False)
 
     # copy unit information
     # TODO: use a separate utility function
@@ -198,16 +203,12 @@ def compute_selectivity_continuous(frate, compare='image', n_perm=500,
         if 'coord_units' in frate.attrs:
             results[key].attrs['coord_units'] = frate.attrs['coord_units']
 
-    # add cell coords
-    # TODO: move after Dataset creation
-    copy_coords = find_nested_dims(frate, 'cell')
-    if len(copy_coords) > 0:
-        for key in results.keys():
-            results[key] = _inherit_metadata_from_xarray(
-                frate, results[key], 'cell', copy_coords=copy_coords)
-
     # transform to dataset:
     results = xr.Dataset(results)
+
+    # add cell coords
+    results = _inherit_metadata_from_xarray(
+        frate, results, 'cell')
 
     return results
 
@@ -639,10 +640,65 @@ def compute_time_in_window(df_cluster, window_of_interest):
     return df_cluster
 
 
+def _zeta_cell_coords(spk, picks):
+    from .utils.xarr import _inherit_metadata
+
+    coords = {'cell': np.array(spk.cell_names)[picks]}
+    return _inherit_metadata(coords, spk.cellinfo, 'cell')
+
+
+def _zeta_perm_vec_to_xarray(perm_vec, permute_independently, cell_coords):
+    import xarray as xr
+
+    if permute_independently:
+        dims = ['perm', 'cell', 'trial']
+        coords = dict(cell_coords)
+    else:
+        dims = ['perm', 'trial']
+        coords = dict()
+    coords['trial'] = np.arange(perm_vec.shape[-1])
+
+    return xr.DataArray(perm_vec, dims=dims, coords=coords, name='perm_vec')
+
+
+def _zeta_to_xarray_dataset(spk, picks, real_abs_max, p_values, z_scores=None,
+                            perm_abs_max=None, perm_vec=None, trace=None,
+                            perm_trace=None, ref_time=None):
+    import xarray as xr
+
+    cell_coords = _zeta_cell_coords(spk, picks)
+    data_vars = {
+        'stat': xr.DataArray(
+            real_abs_max, dims=['cell'], coords=cell_coords, name='stat'
+        ),
+        'pval': xr.DataArray(
+            p_values, dims=['cell'], coords=cell_coords, name='pval'
+        )
+    }
+    if z_scores is not None:
+        data_vars['z'] = xr.DataArray(
+            z_scores, dims=['cell'], coords=cell_coords, name='z'
+        )
+    if perm_abs_max is not None:
+        data_vars['dist'] = xr.DataArray(
+            perm_abs_max, dims=['cell', 'perm'], coords=cell_coords,
+            name='dist'
+        )
+
+    out = xr.Dataset(data_vars)
+    if perm_vec is not None:
+        out['perm_vec'] = perm_vec
+        out.attrs['trace'] = trace
+        out.attrs['perm_trace'] = perm_trace
+        out.attrs['ref_time'] = ref_time
+    return out
+
+
 # CONSIDER renaming return_dist to return_traces / return_dict, etc.
 def zeta_test(spk, compare, picks=None, tmin=0., tmax=None, backend='numpy',
               n_permutations=100, significance='gumbel', return_dist=False,
-              subsample=1, reduction=None, permute_independently=False):
+              return_type='numpy', subsample=1, reduction=None,
+              permute_independently=False):
     """ZETA test for comparing cumulative spike distributions between
     conditions.
 
@@ -671,6 +727,11 @@ def zeta_test(spk, compare, picks=None, tmin=0., tmax=None, backend='numpy',
     return_dist : bool, optional
         Whether to return the cumulative traces and permutation traces.
         Default is ``False``.
+    return_type : {'numpy', 'xarray'}, optional
+        Output type to return. If ``'numpy'``, outputs are returned as numpy
+        arrays (and dictionaries of arrays). If ``'xarray'``, outputs are
+        returned as xarray objects with cell metadata inherited from ``spk``.
+        Default is ``'numpy'``.
     subsample : int, optional
         Subsample factor for the reference time. Default is ``10``.
     reduction : callable, optional
@@ -683,36 +744,43 @@ def zeta_test(spk, compare, picks=None, tmin=0., tmax=None, backend='numpy',
 
     Returns
     -------
-    z_scores : np.ndarray
-        Z-scores - one per cell. Used only if ``significance`` is
-        ``'gumbel'``, otherwise ``None``.
-    p_values : np.ndarray
-        P-values - one per cell.
-    other : dict
-        Dictionary containing additional output if ``return_dist`` is ``True``.
-        Contains the following keys:
+    out : tuple | xarray.Dataset
+        If ``return_type='numpy'``:
 
-        - trace : list of np.ndarray
-            Cumulative traces for each cell.
-        - perm_trace : list of np.ndarray
-            Permutation traces for each cell.
-        - max : np.ndarray
-            Maximum values for each cell.
-        - perm_max : np.ndarray
-            Maximum values for each permutation.
-        - perm_vec : np.ndarray
-            Permutation vectors (shuffled condition assignment per trial) for
-            each permutations - so that the same shuffled conditions can used
-            when calculating additional selectivity criteria.
-            * n_permutations x n_trials if ``permute_independently=False``
-            * n_permutations x n_cells x n_trials if
-              ``permute_independently=True``
-        - ref_time : list of np.ndarray
-            Reference times for each cell.
+        and ``return_dist=False`` - returns ``(z_scores, p_values)``.
+        and ``return_dist=True`` - returns ``(z_scores, p_values, other)``,
+          where ``other`` is a dictionary with the following keys:
+
+          - ``trace`` : list of np.ndarray
+              Cumulative traces for each cell.
+          - ``perm_trace`` : list of np.ndarray
+              Permutation traces for each cell.
+          - ``max`` : np.ndarray
+              Maximum values for each cell.
+          - ``perm_max`` : np.ndarray
+              Maximum values for each permutation.
+          - ``perm_vec`` : np.ndarray
+              Permutation vectors (shuffled condition assignment per trial):
+              ``n_permutations x n_trials`` if
+              ``permute_independently=False`` and
+              ``n_permutations x n_cells x n_trials`` otherwise.
+          - ``ref_time`` : list of np.ndarray
+              Reference times for each cell.
+
+        If ``return_type='xarray'``, returns a single ``xarray.Dataset`` with
+        ``'stat'`` and ``'pval'`` variables. When ``return_dist=True`` then
+        also ``'dist'`` variable is returned in the dataset, along with
+        additional information in the attrs attribute (see the description of
+        the ``other`` dictionary above).
     """
     from .utils import _deal_with_picks
+    from .utils.validate import _check_str_options
     from ._zeta import (_prepare_ZETA_numpy_and_numba, _get_times_and_trials,
                         compute_pvalues)
+    _check_str_options(return_type, 'return_type', ['numpy', 'xarray'])
+    if return_type == 'xarray' and significance == 'both':
+        raise ValueError('`significance="both"` is not supported when '
+                         '`return_type="xarray"`.')
 
     if backend == 'numba':
         from .utils import has_numba
@@ -803,8 +871,14 @@ def zeta_test(spk, compare, picks=None, tmin=0., tmax=None, backend='numpy',
     z_scores, p_values = compute_pvalues(
         real_abs_max, perm_abs_max, significance=significance)
 
+    # prepare output
     if not return_dist:
-        return z_scores, p_values
+        if return_type == 'numpy':
+            return z_scores, p_values
+        elif return_type == 'xarray':
+            return _zeta_to_xarray_dataset(
+                spk, picks, real_abs_max, p_values, z_scores=z_scores
+            )
     else:
         from ._zeta import recreate_permutation_condition_assignment
 
@@ -818,6 +892,18 @@ def zeta_test(spk, compare, picks=None, tmin=0., tmax=None, backend='numpy',
         else:
             perm_vec = recreate_permutation_condition_assignment(
                 perm_vec, condition_idx, condition_values_unique)
+
+        if return_type == 'xarray':
+            perm_vec = _zeta_perm_vec_to_xarray(
+                perm_vec, permute_independently,
+                _zeta_cell_coords(spk, picks)
+            )
+            return _zeta_to_xarray_dataset(
+                spk, picks, real_abs_max, p_values, z_scores=z_scores,
+                perm_abs_max=perm_abs_max, perm_vec=perm_vec,
+                trace=cumulative_diffs, perm_trace=permutation_diffs,
+                ref_time=reference_times
+            )
 
         other = dict(trace=cumulative_diffs, perm_trace=permutation_diffs,
                      max=real_abs_max, perm_max=perm_abs_max,
@@ -1095,147 +1181,3 @@ def compute_selectivity_multisession(frate, compare=None, select=None,
     all_results = xr.concat(all_results, dim='cell')
 
     return all_results
-
-
-# TODO: compare with time resolved selectivity
-def compute_selectivity_windows(spk, windows=None, compare='image',
-                                baseline=None, test='kruskal', n_perm=2000,
-                                progress=True):
-    '''
-    Compute selectivity for each cell in specific time windows.
-
-    Parameters
-    ----------
-    spk : SpikeEpochs
-        Spike epochs object.
-    windows : dict of tuples
-        Dictionary with keys being the names of the windows and values being
-        ``(start, end)`` tuples of window time limits in seconds.
-    compare : str
-        Metadata category to compare. Defaults to ``'image'``. If ``None``,
-        the average firing rate is compared to the baseline.
-    baseline : None | xarray.DataArray
-        Baseline firing rate to compare to.
-    test : str
-        Test to use for computing selectivity. Can be ``'kruskal'`` or
-        ``'permut'``. Defaults to ``'kruskal'``.
-    n_perm : int
-        Number of permutations to use for permutation test.
-    progress : bool | str
-        Whether to show a progress bar. If string, it can be ``'text'`` for
-        text progress bar or ``'notebook'`` for a notebook progress bar.
-
-    Returns
-    -------
-    selectivity : dict of pandas.DataFrame
-        Dictionary of dataframes with selectivity for each cell. Each
-        dictionary key and each dataframe corresponds to a time window of given
-        name.
-    '''
-    from scipy.stats import kruskal
-    from sarna.utils import progressbar
-
-    use_test = kruskal if test == 'kruskal' else permutation_test
-    test_args = {'n_perm': n_perm} if test == 'permut' else {}
-
-    if windows is None:
-        windows = {'early': (0.1, 0.6), 'late': (0.6, 1.1)}
-
-    columns = ['neuron', 'region', f'{test}_stat', f'{test}_pvalue', 'DoS']
-    has_region = 'region' in spk.cellinfo
-    if not has_region:
-        columns.pop(1)
-
-    if compare is not None:
-        level_labels = np.unique(spk.metadata[compare])
-        n_levels = len(level_labels)
-        level_cols = [f'FR_{compare}{lb}' for lb in level_labels]
-        level_cols_norm = (list() if baseline is None else
-                        [f'nFR_{compare}{lb}' for lb in level_labels])
-        columns += level_cols + level_cols_norm
-    else:
-        columns += ['FR_baseline', 'FR_condition', 'nFR_condition']
-
-    frate, df = dict(), dict()
-    for name, limits in windows.items():
-        frate[name] = spk.spike_rate(tmin=limits[0], tmax=limits[1],
-                                     step=False)
-        df[name] = pd.DataFrame(columns=columns)
-
-    n_cells = len(spk)
-    n_windows = len(windows.keys())
-    pbar = progressbar(progress, total=n_cells * n_windows)
-    for cell_idx in range(n_cells):
-        if has_region:
-            brain_region = spk.cellinfo.loc[cell_idx, 'region']
-
-        for window in windows.keys():
-            if has_region:
-                df[window].loc[cell_idx, 'region'] = brain_region
-            df[window].loc[cell_idx, 'neuron'] = spk.cell_names[cell_idx]
-
-            if not (frate[window][cell_idx].values > 0).any():
-                stat, pvalue = np.nan, 1.
-            elif compare is not None:
-                data = [arr.values for label, arr in
-                        frate[window][cell_idx].groupby(compare)]
-                stat, pvalue = use_test(*data, **test_args)
-            elif compare is None and baseline is not None:
-                data = [frate[window][cell_idx].values,
-                        baseline[cell_idx].values]
-                stat, pvalue = use_test(*data, **test_args)
-
-            df[window].loc[cell_idx, f'{test}_stat'] = stat
-            df[window].loc[cell_idx, f'{test}_pvalue'] = pvalue
-
-            # compute DoS
-            if compare is not None:
-                dos, avg = depth_of_selectivity(frate[window][cell_idx],
-                                                by=compare)
-                preferred = int(avg.argmax(dim=compare).item())
-                df[window].loc[cell_idx, 'DoS'] = dos.item()
-                df[window].loc[cell_idx, 'preferred'] = preferred
-
-                # other preferred?
-                perc_of_max = avg / avg[preferred]
-                other_pref = ((perc_of_max < 1.) & (perc_of_max >= 0.75))
-                if other_pref.any().item():
-                    txt = ','.join([str(x) for x in np.where(other_pref)[0]])
-                else:
-                    txt = ''
-                df[window].loc[cell_idx, 'preferred_second'] = txt
-
-            # save firing rate
-            if baseline is not None:
-                base_fr = baseline[cell_idx].mean(dim='trial').item()
-                if base_fr == 0:
-                    if compare is not None and (avg > 0).any().item():
-                        base_fr = avg[avg > 0].min().item()
-                    else:
-                        base_fr = 1.
-
-            if compare is not None:
-                for idx in range(n_levels):
-                    fr = avg[idx].item()
-                    level = avg.coords[compare][idx].item()
-                    df[window].loc[cell_idx, f'FR_{compare}{level}'] = fr
-
-                    if baseline is not None:
-                        nfr = fr / base_fr
-                        df[window].loc[cell_idx, f'nFR_{compare}{level}'] = nfr
-            else:
-                average_fr = frate[window][cell_idx].mean(dim='trial').item()
-                df[window].loc[cell_idx, 'FR_baseline'] = base_fr
-                df[window].loc[cell_idx, 'FR_condition'] = average_fr
-                df[window].loc[cell_idx, 'nFR_condition'] = average_fr / base_fr
-            pbar.update(1)
-    pbar.close()
-
-    for window in windows.keys():
-        df[window] = df[window].infer_objects()
-        if compare is not None:
-            # TODO: not sure if this is the right way to do in all cases
-            df[window].loc[:, 'preferred'] = (
-                df[window]['preferred'].astype('int'))
-
-    return df, frate
