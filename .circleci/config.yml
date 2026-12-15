@@ -41,10 +41,10 @@ jobs:
               pip install mne==<< parameters.mne_version >>;
             fi
 
-            pip install borsar elephant neo quantities statsmodels --no-deps
+            pip install borsar elephant neo quantities --no-deps
             mamba install pytest -y;
             hash -r pytest
-            pip install pytest-cov
+            pip install pytest-cov statsmodels
             pip install zetapy==3.2.3
       - run:
           name: Run tests

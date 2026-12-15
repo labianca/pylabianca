@@ -14,6 +14,7 @@ import pytest
 
 
 def _get_frate():
+    """Build two time points of firing rates for three unequal trial groups."""
     trial_groups = np.array(['A'] * 3 + ['B'] * 2 + ['C'] * 4)
 
     data = np.array([
@@ -26,21 +27,15 @@ def _get_frate():
     return frate
 
 
-def _effect_size_from_f_statistic(*groups, kind='omega'):
-    f_stat, _ = stats.f_oneway(*groups)
-    n_groups = len(groups)
-    n_obs = sum(len(group) for group in groups)
-    df_between = n_groups - 1
-    df_within = n_obs - n_groups
+def _statsmodels_effect_sizes(frate):
+    """Get eta and omega squared from statsmodels for one cell and time point."""
+    pytest.importorskip('statsmodels')
+    from statsmodels.formula.api import ols
+    from statsmodels.stats.oneway import _fstat2effectsize
 
-    if kind == 'eta':
-        numerator = f_stat * df_between
-        denominator = numerator + df_within
-    else:
-        numerator = df_between * (f_stat - 1)
-        denominator = f_stat * df_between + df_within + 1
-
-    return numerator / denominator
+    trials = frate.to_dataframe(name='rate').dropna(subset=['rate', 'cond'])
+    model = ols('rate ~ C(cond)', data=trials).fit()
+    return _fstat2effectsize(model.fvalue, (model.df_model, model.df_resid))
 
 
 def test_selectivity_continuous():
@@ -261,6 +256,7 @@ def test_cluster_based_selectivity():
 
 
 def test_threshold_selectivity():
+    """Check selectivity masks for scalar and tail-specific thresholds."""
     # create data
     n_cells, n_times = 10, 120
     times = np.linspace(-0.25, 1., num=n_times)
@@ -301,6 +297,7 @@ def test_threshold_selectivity():
 
 
 def test_compute_percent_selective():
+    """Check selective-cell percentages and their permutation distribution."""
     # create cell x time data
     n_cells, n_times = 10, 120
     times = np.linspace(-0.25, 1., num=n_times)
@@ -428,6 +425,7 @@ def test_compute_percent_selective():
 
 
 def test_selectivity_multisession():
+    """Check that pooled results retain every cell and its session."""
     from pylabianca.testing import random_multisession_xarray
 
     n_sessions = 6
@@ -455,33 +453,24 @@ def test_selectivity_multisession():
         assert msk.sum() == n_cells[ses_id]
 
 
-def test_explained_variance_matches_anova_reference():
+def test_explained_variance_matches_statsmodels():
+    """Compare eta and omega squared with statsmodels at each time point."""
     frate = _get_frate()
     eta = pln.selectivity.explained_variance(frate, 'cond', kind='eta')
     omega = pln.selectivity.explained_variance(frate, 'cond', kind='omega')
 
-    n_times = frate.time.shape[0]
-    trial_groups = list('ABC')
-    eta_expected, omega_expected = list(), list()
-    for time_idx in range(n_times):
-        time_groups = [
-            frate.isel(time=time_idx).query(trial=f'cond == "{label}"')
-            for label in trial_groups
-        ]
-        eta_expected.append(
-            _effect_size_from_f_statistic(*time_groups, kind='eta'))
-        omega_expected.append(
-            _effect_size_from_f_statistic(*time_groups, kind='omega'))
-
-    np.testing.assert_allclose(eta.values, eta_expected)
-    np.testing.assert_allclose(omega.values, omega_expected)
+    for time in frate.time:
+        expected = _statsmodels_effect_sizes(frate.sel(time=time))
+        assert eta.sel(time=time).item() == pytest.approx(expected.eta2)
+        assert omega.sel(time=time).item() == pytest.approx(expected.omega2)
     assert eta.name == 'eta squared'
     assert omega.name == 'omega squared'
 
 
 def test_explained_variance_matches_pingouin_eta_squared():
+    """Compare eta squared with Pingouin's estimate at each time point."""
     pg = pytest.importorskip(
-        'pingouin', reason='pingouin acts as a referece for ANOVA eta-squared')
+        'pingouin', reason='Pingouin provides a second reference for eta squared')
 
     frate = _get_frate()
     eta = pln.selectivity.explained_variance(frate, 'cond', kind='eta')
@@ -498,6 +487,7 @@ def test_explained_variance_matches_pingouin_eta_squared():
 
 
 def test_depth_of_selectivity():
+    """Check selectivity depth for uniform, selective, and silent responses."""
     trial_groups = np.array(['A', 'A', 'B', 'B', 'C', 'C'])
     baseline = np.array([2.0, 2.5, 2.0, 2.5, 2.0, 2.5])
 
@@ -531,3 +521,76 @@ def test_depth_of_selectivity():
     zero_dos, zero_avg = pln.selectivity.depth_of_selectivity(zeros, 'cond')
     assert zero_dos == 0
     np.testing.assert_allclose(zero_avg.values, 0.0)
+
+
+@pytest.mark.parametrize('kind', ['eta', 'omega'])
+def test_explained_variance_multiple_cells(kind):
+    """Check that each effect size matches an ANOVA on that cell's valid trials."""
+    frate = _get_frate()
+    second = frate.copy()
+    # Remove one observation each from A and B at the first time point. The
+    # second cell's effect size should use the reduced trial counts as weights.
+    second.values[[0, 3], 0] = np.nan
+    # At the second time point, remove every observation of condition C for
+    # the second cell. Its result should match an ANOVA on A and B, while
+    # the first cell's result should still match an ANOVA on A, B, and C.
+    second.values[5:, 1] = np.nan
+    cells = xr.IndexVariable('cell', ['first', 'second'])
+    data = xr.concat([frate, second], dim=cells).transpose('time', 'trial', 'cell')
+    # Remove a shared condition label. Neither cell can assign that trial to
+    # a group, so both effect sizes should exclude it.
+    labels = data.cond.values.astype(object)
+    labels[1] = None
+    data = data.assign_coords(cond=('trial', labels))
+
+    result = pln.explained_variance(data, 'cond', kind=kind)
+    assert result.dims == ('time', 'cell')
+    xr.testing.assert_identical(result.cell, data.cell)
+    xr.testing.assert_identical(result.time, data.time)
+    for time in data.time:
+        for cell in data.cell:
+            expected = _statsmodels_effect_sizes(data.sel(time=time, cell=cell))
+            reference = expected.eta2 if kind == 'eta' else expected.omega2
+            assert result.sel(time=time, cell=cell).item() == pytest.approx(reference)
+
+
+@pytest.mark.parametrize('kind', ['eta', 'omega'])
+def test_explained_variance_undefined(kind):
+    """Check when constant rates or insufficient data yield undefined effects."""
+    frate = _get_frate().isel(time=0)
+    constant = xr.full_like(frate, 0.1)
+    one_group = frate.where(frate.cond == 'A')
+    no_labels = frate.assign_coords(cond=('trial', [np.nan] * frate.size))
+    for arr in (constant, one_group, no_labels):
+        result = pln.explained_variance(arr, 'cond', kind=kind)
+        assert np.isnan(result.item())
+        assert result.name == f'{kind} squared'
+
+    # With one trial per category, expect NaN for omega squared because
+    # within-category variance cannot be estimated (zero residual degrees of
+    # freedom). Expect 1 for eta squared because all variation is between groups.
+    singletons = frate.isel(trial=[0, 3, 5])
+    result = pln.explained_variance(singletons, 'cond', kind=kind)
+    if kind == 'omega':
+        assert np.isnan(result.item())
+    else:
+        assert result.item() == pytest.approx(1.0)
+
+
+def test_depth_of_selectivity_multiple_cells():
+    """Check per-cell depth and category means with silent and missing rates."""
+    frate = xr.DataArray(
+        [[6., 4., 0., 1.], [6., 4., 0., 1.], [0., 4., 0., np.nan],
+         [0., 4., 0., np.nan], [0., 4., 0., 2.], [0., 4., 0., 2.]],
+        dims=['trial', 'cell'],
+        coords={'cond': ('trial', list('AABBCC')),
+                'cell': ['selective', 'uniform', 'silent', 'incomplete']}
+    )
+    dos, avg = pln.depth_of_selectivity(frate, 'cond')
+    expected = xr.DataArray([1., 0., 0., np.nan], dims='cell',
+                            coords={'cell': frate.cell})
+    xr.testing.assert_allclose(dos, expected)
+    assert avg.dims == ('cond', 'cell')
+    # The two trials in each condition are identical, so the first of each
+    # pair gives the expected condition mean for every cell.
+    np.testing.assert_allclose(avg, frate.values[::2])
