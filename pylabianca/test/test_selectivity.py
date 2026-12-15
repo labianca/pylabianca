@@ -525,16 +525,20 @@ def test_depth_of_selectivity():
 
 @pytest.mark.parametrize('kind', ['eta', 'omega'])
 def test_explained_variance_multiple_cells(kind):
-    """Check ANOVA per cell and time point with missing labels and rates."""
+    """Check that each effect size matches an ANOVA on that cell's valid trials."""
     frate = _get_frate()
     second = frate.copy()
-    # At the first time point, omit individual A and B trials for cell two.
-    # At the second, compare only A and B because all its C rates are missing.
+    # Remove one observation each from A and B at the first time point. The
+    # second cell's effect size should use the reduced trial counts as weights.
     second.values[[0, 3], 0] = np.nan
+    # At the second time point, remove every observation of condition C for
+    # the second cell. Its result should match an ANOVA on A and B, while
+    # the first cell's result should still match an ANOVA on A, B, and C.
     second.values[5:, 1] = np.nan
     cells = xr.IndexVariable('cell', ['first', 'second'])
     data = xr.concat([frate, second], dim=cells).transpose('time', 'trial', 'cell')
-    # Both cells should omit this unlabeled trial even though its rates exist.
+    # Remove a shared condition label. Neither cell can assign that trial to
+    # a group, so both effect sizes should exclude it.
     labels = data.cond.values.astype(object)
     labels[1] = None
     data = data.assign_coords(cond=('trial', labels))
@@ -587,4 +591,6 @@ def test_depth_of_selectivity_multiple_cells():
                             coords={'cell': frate.cell})
     xr.testing.assert_allclose(dos, expected)
     assert avg.dims == ('cond', 'cell')
+    # The two trials in each condition are identical, so the first of each
+    # pair gives the expected condition mean for every cell.
     np.testing.assert_allclose(avg, frate.values[::2])

@@ -38,7 +38,8 @@ def explained_variance(frate, groupby, kind='omega'):
         if frate.sizes['trial'] == 0:
             return (frate.sum(dim='trial') * np.nan).rename(f'{kind} squared')
 
-    # Shift the origin first so even inexact constants have zero variance.
+    # Subtract the minimum so identical rates become exact zeros before
+    # averaging. Rounding in their mean could otherwise create spurious variance.
     frate = frate.astype(np.float64, copy=False)
     shifted = frate - frate.min(dim='trial')
     centered = shifted - shifted.mean(dim='trial')
@@ -89,7 +90,8 @@ def depth_of_selectivity(frate, groupby):
     if r_max.ndim == 0 and (avg_by_probe == 0).all().item():
         return 0, avg_by_probe
 
-    # A silent cell has zero deficits in all categories.
+    # For a silent cell all the numerators are zero. Using 1 as its
+    # denominator gives it zero selectivity and avoids dividing by zero.
     deficits = (r_max - avg_by_probe) / r_max.where(r_max != 0, 1)
     selectivity = deficits.sum(dim=groupby, skipna=False) / (n_categories - 1)
     selectivity.name = 'depth of selectivity'
