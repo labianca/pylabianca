@@ -176,7 +176,9 @@ def _xcorr_hist_trials(spk, cell_idx1, cell_idx2, sfreq=500., max_lag=0.2,
     from .utils import _get_trial_boundaries
 
     bins = _construct_bins(sfreq, max_lag, bins=bins)
-    xcorr = np.zeros((spk.n_trials, len(bins) - 1), dtype=int)
+    max_tri = (spk.n_trials if spk.n_trials is not None
+               else max([tri.max() for tri in spk.trial]))
+    xcorr = np.zeros((max_tri + 1, len(bins) - 1), dtype=int)
 
     # TODO: this could be done once at the beginning
     trial_boundaries1, tri_num1 = _get_trial_boundaries(spk, cell_idx1)
@@ -369,8 +371,7 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
 
     # construct xarr
     xcorrs = _turn_spike_rate_to_xarray(
-        bin_centers, xcorrs, spk, cell_names=cell, x_dim_name='lag',
-        copy_cellinfo=False)
+        bin_centers, xcorrs, spk, cell_names=cell, x_dim_name='lag')
     xcorrs.name = 'count'
     xcorrs.attrs['unit'] = 'n'
     xcorrs.attrs['lag_unit'] = 's'

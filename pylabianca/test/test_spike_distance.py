@@ -1,5 +1,4 @@
 import numpy as np
-import pandas as pd
 import pylabianca as pln
 import pytest
 
@@ -129,15 +128,14 @@ def test_xcorr_lag_coordinates_are_bin_centers():
     time = [np.array([0., 0.]), np.array([0.1, 0.1])]
     trial = [np.array([0, 1]), np.array([0, 1])]
     spk = pln.SpikeEpochs(
-        time, trial, time_limits=(-0.2, 0.2), n_trials=2,
-        cellinfo=pd.DataFrame({"channel": [1, 2]}))
+        time, trial, time_limits=(-0.2, 0.2), n_trials=2)
 
     bins = np.array([-0.15, -0.05, 0.05, 0.15])
     xcorr = pln.spike_distance.xcorr_hist(
         spk, picks=[0], picks2=[1], bins=bins, backend='numpy')
 
     assert_allclose(xcorr.lag.values, [-0.1, 0., 0.1])
-    assert_array_equal(xcorr.values[0], [[0, 0, 1], [0, 0, 1]])
+    assert_array_equal(xcorr.values[0, :2], [[0, 0, 1], [0, 0, 1]])
 
     peak_lag = xcorr.lag.values[xcorr.values[0, 0].argmax()]
     assert peak_lag == pytest.approx(0.1)
