@@ -1,4 +1,5 @@
 import itertools
+import warnings
 import numpy as np
 
 from . import utils, viz
@@ -280,11 +281,10 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
         input has multiple trials then the second dimension is the trial.
         Cell metadata are coordinates on the pair dimension, prefixed with
         ``cell1_`` and ``cell2_`` in pair order. For example, ``region`` gives
-        ``cell1_region`` and ``cell2_region``. Since ``cell1_name`` holds
-        the first unit's identifier, a cellinfo column called ``name`` gives
-        ``cell1_info_name``. The same rule applies to the second unit.
-        If a coordinate name is already in use, ``info_`` is inserted after
-        the prefix until the name is available.
+        ``cell1_region`` and ``cell2_region``. Pair identifiers come from
+        ``spk.cell_names``. A redundant cellinfo ``name`` column is skipped.
+        A mismatch issues a warning. Other conflicting metadata names gain
+        an ``info_`` prefix shared by both sides of the pair.
     '''
     from .spikes import Spikes, SpikeEpochs
     from .utils import _deal_with_picks, _turn_spike_rate_to_xarray
@@ -328,8 +328,6 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
 
     cell = list()  # pair name, but set as cell attr in xarray
     cell1_idx, cell2_idx = list(), list()
-    cell1_name = list()
-    cell2_name = list()
     auto = list()  # is autocorrelation
 
     # LOOP
@@ -354,8 +352,6 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
         name = f'{name1} x {name2}'
 
         cell.append(name)
-        cell1_name.append(name1)
-        cell2_name.append(name2)
         cell1_idx.append(idx1)
         cell2_idx.append(idx2)
 
@@ -382,29 +378,41 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
     xcorrs.attrs['unit'] = 'n'
     xcorrs.attrs['lag_unit'] = 's'
 
-    pair_coords = _xcorr_pair_coords(spk.cellinfo, cell1_name, cell2_name,
-                                    cell1_idx, cell2_idx, xcorrs.coords)
+    pair_coords = _xcorr_pair_coords(spk, cell1_idx, cell2_idx, xcorrs.coords)
     return xcorrs.assign_coords(pair_coords)
 
 
-def _xcorr_pair_coords(cellinfo, cell1_name, cell2_name, cell1_idx, cell2_idx,
-                       existing_coords):
+def _xcorr_pair_coords(spk, cell1_idx, cell2_idx, existing_coords):
     """Build identity and cellinfo coordinates for ordered cell pairs."""
+    names = np.asarray(spk.cell_names)
     coords = {
-        'cell1_name': ('cell', cell1_name), 'cell2_name': ('cell', cell2_name),
-        'cell1_idx': ('cell', cell1_idx), 'cell2_idx': ('cell', cell2_idx),
+        'cell1_name': ('cell', names[cell1_idx]),
+        'cell2_name': ('cell', names[cell2_idx]),
+        'cell1_idx': ('cell', cell1_idx),
+        'cell2_idx': ('cell', cell2_idx),
     }
+    cellinfo = spk.cellinfo
     has_cellinfo = cellinfo is not None
-    if has_cellinfo:
-        used = set(existing_coords) | set(coords)
-        for prefix, indices in [('cell1_', cell1_idx), ('cell2_', cell2_idx)]:
-            for column, values in cellinfo.items():
-                suffix = str(column)
-                while prefix + suffix in used:
-                    suffix = 'info_' + suffix
-                key = prefix + suffix
-                coords[key] = ('cell', values.iloc[indices].to_numpy())
-                used.add(key)
+    if not has_cellinfo:
+        return coords
+
+    if 'name' in cellinfo:
+        if not cellinfo['name'].eq(names).fillna(False).all():
+            warnings.warn("Ignoring cellinfo['name'] because it differs from "
+                          "spk.cell_names.", stacklevel=2)
+        cellinfo = cellinfo.drop(columns='name')
+
+    # Reserve suffixes from either side so both coordinates use the same name.
+    reserved = {'name', 'idx'}
+    reserved.update(key.split('_', 1)[1] for key in existing_coords
+                    if isinstance(key, str) and key.startswith(('cell1_', 'cell2_')))
+    for column, values in cellinfo.items():
+        suffix = str(column)
+        while suffix in reserved:
+            suffix = 'info_' + suffix
+        reserved.add(suffix)
+        coords[f'cell1_{suffix}'] = ('cell', values.iloc[cell1_idx].to_numpy())
+        coords[f'cell2_{suffix}'] = ('cell', values.iloc[cell2_idx].to_numpy())
     return coords
 
 
