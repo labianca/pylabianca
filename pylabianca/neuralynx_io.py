@@ -29,45 +29,165 @@ from __future__ import division
 import os
 import warnings
 import numpy as np
-import datetime
 
 HEADER_LENGTH = 16 * 1024  # 16 kilobytes of header
-
 NCS_SAMPLES_PER_RECORD = 512
-NCS_RECORD = np.dtype([('TimeStamp',       np.uint64),       # Cheetah timestamp for this record. This corresponds to
-                                                             # the sample time for the first data point in the Samples
-                                                             # array. This value is in microseconds.
-                       ('ChannelNumber',   np.uint32),       # The channel number for this record. This is NOT the A/D
-                                                             # channel number
-                       ('SampleFreq',      np.uint32),       # The sampling frequency (Hz) for the data stored in the
-                                                             # Samples Field in this record
-                       ('NumValidSamples', np.uint32),       # Number of values in Samples containing valid data
-                       ('Samples',         np.int16, NCS_SAMPLES_PER_RECORD)])  # Data points for this record. Cheetah
-                                                                                # currently supports 512 data points per
-                                                                                # record. At this time, the Samples
-                                                                                # array is a [512] array.
-
-NEV_RECORD = np.dtype([('stx',           np.int16),      # Reserved
-                       ('pkt_id',        np.int16),      # ID for the originating system of this packet
-                       ('pkt_data_size', np.int16),      # This value should always be two (2)
-                       ('TimeStamp',     np.uint64),     # Cheetah timestamp for this record. This value is in
-                                                         # microseconds.
-                       ('event_id',      np.int16),      # ID value for this event
-                       ('ttl',           np.int16),      # Decimal TTL value read from the TTL input port
-                       ('crc',           np.int16),      # Record CRC check from Cheetah. Not used in consumer
-                                                         # applications.
-                       ('dummy1',        np.int16),      # Reserved
-                       ('dummy2',        np.int16),      # Reserved
-                       ('Extra',         np.int32, 8),   # Extra bit values for this event. This array has a fixed
-                                                         # length of eight (8)
-                       ('EventString',   'S', 128)])     # Event string associated with this event record. This string
-                                                         # consists of 127 characters plus the required null termination
-                                                         # character. If the string is less than 127 characters, the
-                                                         # remainder of the characters will be null.
 
 VOLT_SCALING = (1, u'V')
-MILLIVOLT_SCALING = (1000, u'mV')
-MICROVOLT_SCALING = (1000000, u'µV')
+MILLIVOLT_SCALING = (1_000, u'mV')
+MICROVOLT_SCALING = (1_000_000, u'µV')
+
+"""
+NCS_RECORD
+----------
+TimeStamp       - Cheetah/ATLAS timestamp for this record. This corresponds to
+                  the sample time for the first data point in the Samples
+                  array. This value is in microseconds.
+ChannelNumber   - The channel number for this record. This is NOT the A/D
+                  channel number
+SampleFreq      - The sampling frequency (Hz) for the data stored in the
+                  Samples Field in this record
+NumValidSamples - Number of values in Samples containing valid data
+Samples         - Data points for this record. Cheetah/ATLAS currently supports
+                  512 data points per record. At this time, the Samples array
+                  is a [512] array.
+"""
+NCS_RECORD = np.dtype(
+    [('TimeStamp', np.uint64),
+     ('ChannelNumber', np.uint32),
+     ('SampleFreq', np.uint32),
+     ('NumValidSamples', np.uint32),
+     ('Samples', np.int16, NCS_SAMPLES_PER_RECORD)]
+)
+
+"""
+NEV_RECORD
+----------
+stx           - Reserved
+pkt_id        - ID for the originating system of this packet
+pkt_data_size - This value should always be two (2)
+TimeStamp     - Cheetah/ATLAS timestamp for this record. This value is in
+                microseconds.
+event_id      - ID value for this event
+ttl           - Decimal TTL value read from the TTL input port
+crc           - Record CRC check from Cheetah/ATLAS. Not used in consumer
+                applications.
+dummy1        - Reserved
+dummy2        - Reserved
+Extra         - Extra bit values for this event. This array has a fixed
+                length of eight (8)
+EventString   - Event string associated with this event record. This string
+                consists of 127 characters plus the required null termination
+                character. If the string is less than 127 characters, the
+                remainder of the characters will be null.
+"""
+NEV_RECORD = np.dtype(
+    [('stx', np.int16),
+     ('pkt_id', np.int16),
+     ('pkt_data_size', np.int16),
+     ('TimeStamp', np.uint64),
+     ('event_id', np.int16),
+     ('ttl', np.int16),
+     ('crc', np.int16),
+     ('dummy1', np.int16),
+     ('dummy2', np.int16),
+     ('Extra', np.int32, 8),
+     ('EventString', 'S', 128)]
+)
+
+
+def load_ncs(file_path, load_time=True, rescale_data=True,
+             signal_scaling=MICROVOLT_SCALING):
+    # Load the given file as a Neuralynx .ncs continuous acquisition file and
+    # extract the contents
+    file_path = os.path.abspath(file_path)
+    with open(file_path, 'rb') as fid:
+        raw_header = read_raw_header(fid)
+        records = read_records(fid, NCS_RECORD)
+
+    header = parse_header(raw_header)
+    check_ncs_records(records)
+
+    # Reshape the data into a 1D array, the shape before ravel should be:
+    # (NCS_SAMPLES_PER_RECORD * len(records), 1)
+    data = records['Samples'].ravel()
+    timestamp = records['TimeStamp']
+
+    n_records = len(records)
+    n_samples = data.shape[0]
+
+    if n_records > 0:
+        sampling_rate = records['SampleFreq'][0]
+        channel_number = records['ChannelNumber'][0]
+    else:
+        sampling_rate = np.nan
+        channel_number = 0
+
+    data, data_units = _handle_scaling(data, header, rescale_data,
+                                       signal_scaling)
+
+    # construct output
+    ncs = dict(file_path=file_path, raw_header=raw_header, header=header,
+               data=data, data_units=data_units, sampling_rate=sampling_rate,
+               timestamp=timestamp, channel_number=channel_number)
+
+    # Calculate the sample time points (if needed)
+    if load_time:
+        _add_time(ncs, timestamp, n_records, n_samples)
+
+    return ncs
+
+
+def load_nev(file_path):
+    # Load the given file as a Neuralynx .nev event file and extract the
+    # contents
+    file_path = os.path.abspath(file_path)
+    with open(file_path, 'rb') as fid:
+        raw_header = read_raw_header(fid)
+        records = read_records(fid, NEV_RECORD)
+
+    header = parse_header(raw_header)
+
+    # Check for the packet data size, which should be two. DISABLED because
+    # these seem to be set to 0 in our files.
+    # assert np.all(record['pkt_data_size'] == 2), 'Some packets have invalid data size'
+
+    events = records[['pkt_id', 'TimeStamp', 'event_id', 'ttl', 'Extra',
+                      'EventString']]
+
+    # construct output
+    nev = dict(file_path=file_path, raw_header=raw_header,
+               header=header, records=records, events=events)
+
+    return nev
+
+
+def read_records(fid, record_dtype, record_skip=0, count=None):
+    # Read count records (default all) from the file object fid skipping the
+    # first record_skip records.
+    if count is None:
+        count = -1
+
+    fid.seek(HEADER_LENGTH, 0)
+    fid.seek(record_skip * record_dtype.itemsize, 1)
+    rec = np.fromfile(fid, record_dtype, count=count)
+
+    return rec
+
+
+def estimate_record_count(file_path, record_dtype):
+    # Estimate the number of records from the file size
+    file_size = os.path.getsize(file_path)
+    file_size -= HEADER_LENGTH
+
+    if file_size < 0:
+        raise ValueError(f"Too small to be a valid .ncs file: {file_path}")
+    if file_size % record_dtype.itemsize != 0:
+        warnings.warn(
+            'File size is not divisible by record size (some bytes '
+            'unaccounted for)')
+
+    return file_size / record_dtype.itemsize
 
 
 def read_header(file_path):
@@ -92,166 +212,105 @@ def read_header(file_path):
 
 
 def read_raw_header(fid):
-    # Read the raw header data (16 kb) from the file object fid. Restores the position in the file object after reading.
-    pos = fid.tell()
+    # Read the raw header data (16 kb) from the file object fid. Restores the
+    # position in the file object after reading.
     fid.seek(0)
     raw_hdr = fid.read(HEADER_LENGTH).strip(b'\0')
-    fid.seek(pos)
 
     return raw_hdr
 
 
-def _get_field_value(hdr_lines, field_name):
-    line_idx = [idx for idx, txt in enumerate(hdr_lines)
-                if txt.startswith(field_name)]
+def _parse_old_format_header(hdr_lines, hdr):
+    # Some legacy Cheetah headers (observed in 3.x and 5.x NCS files) start
+    # with a non-parameter preamble: "## File Name", "## Time Opened", and
+    # sometimes "## Time Closed". Modern headers instead use dash-prefixed
+    # parameters such as "-OriginalFileName", "-TimeCreated", "-TimeClosed".
+    file_name_parts = hdr_lines[1].split()
+    old_format = (len(file_name_parts) >= 3
+                  and file_name_parts[1:3] in (['File', 'Name'],
+                                                ['File', 'Name:']))
+    if not old_format:
+        return 1
 
-    if len(line_idx) == 0:
-        warnings.warn(f'Could not find {field_name} in Neuralynx header.')
-        idx = None
-        value = None
-    else:
-        idx = line_idx[0]
-        value = ' '.join(hdr_lines[idx].split(' ')[1:])
+    try:
+        hdr['FileName'] = ' '.join(file_name_parts[3:])
+    except:
+        warnings.warn(
+            'Unable to parse original file path from the Neuralynx header.')
 
-    return idx, value
+    parse_rest_from = 2
+    if (parse_rest_from < len(hdr_lines)
+            and hdr_lines[parse_rest_from].startswith('## Time Opened')):
+        hdr['TimeOpened'] = hdr_lines[parse_rest_from][3:]
+        parse_rest_from += 1
+    if (parse_rest_from < len(hdr_lines)
+            and hdr_lines[parse_rest_from].startswith('## Time Closed')):
+        hdr['TimeClosed'] = hdr_lines[parse_rest_from][3:]
+        parse_rest_from += 1
+
+    return parse_rest_from
 
 
 def parse_header(raw_hdr):
     # Parse the header string into a dictionary of name value pairs
     hdr = dict()
 
-    # Decode the header as iso-8859-1 (the spec says ASCII, but there is at least one case of 0xB5 in some headers)
+    # Decode the header as iso-8859-1 (the spec says ASCII, but there is at
+    # least one case of 0xB5 in some headers)
     raw_hdr = raw_hdr.decode('iso-8859-1')
 
     # Neuralynx headers seem to start with a line identifying the file, so
     # let's check for it
-    hdr_lines = [line.strip() for line in raw_hdr.split('\r\n') if line != '']
+    hdr_lines = [line.strip() for line in raw_hdr.splitlines() if line != '']
+
     if hdr_lines[0] != '######## Neuralynx Data File Header':
         warnings.warn('Unexpected start to header: ' + hdr_lines[0])
 
-    # Try to read the original file path
-    try:
-        try:
-            assert hdr_lines[1].split()[1:3] == ['File', 'Name']
-            hdr[u'FileName']  = ' '.join(hdr_lines[1].split()[3:])
-            new_way = False
-            # hdr['save_path'] = hdr['FileName']
-        except AssertionError:
-            field_name = '-OriginalFileName'
-            _, value = _get_field_value(hdr_lines, field_name)
-            hdr[u'FileName'] = value
-            new_way = True
-    except:
-        warnings.warn('Unable to parse original file path from Neuralynx header: ' + hdr_lines[1])
-        new_way = True
-
-    # Process lines with file opening and closing times
-    if new_way:
-        parse_rest_from = 1
-        time_fields = list()
-        ix, hdr[u'TimeCreated'] = _get_field_value(hdr_lines, '-TimeCreated')
-        time_fields.append(ix)
-        hdr[u'TimeOpened_dt'] = parse_neuralynx_time_string_new(
-            hdr[u'TimeCreated'])
-
-        ix, hdr[u'TimeClosed'] = _get_field_value(hdr_lines, '-TimeClosed')
-        time_fields.append(ix)
-        hdr[u'TimeClosed_dt'] = parse_neuralynx_time_string_new(
-            hdr[u'TimeClosed'])
-    else:
-        parse_rest_from = 4
-        hdr[u'TimeOpened'] = hdr_lines[2][3:]
-        hdr[u'TimeOpened_dt'] = parse_neuralynx_time_string(hdr_lines[2])
-        hdr[u'TimeClosed'] = hdr_lines[3][3:]
-        hdr[u'TimeClosed_dt'] = parse_neuralynx_time_string(hdr_lines[3])
-
+    parse_rest_from = _parse_old_format_header(hdr_lines, hdr)
 
     # Read the parameters, assuming "-PARAM_NAME PARAM_VALUE" format
-    for line_idx, line in enumerate(hdr_lines[parse_rest_from:]):
+    for line_idx, line in enumerate(hdr_lines[parse_rest_from:],
+                                    start=parse_rest_from):
         try:
             # Ignore the dash and split PARAM_NAME and PARAM_VALUE
             parts = line[1:].split()
             name = parts[0]
             value = ' '.join(parts[1:])
-            if not new_way or (line_idx + parse_rest_from) not in time_fields:
-                hdr[name] = value
+            hdr[name] = value
         except:
-            if not new_way or (line_idx + parse_rest_from) not in time_fields:
-                warnings.warn(
-                    'Unable to parse parameter line from Neuralynx header: '
-                    + line)
+            warnings.warn(
+                f'Unable to parse line {line_idx} from Neuralynx header: '
+                + line)
 
     return hdr
 
 
-def read_records(fid, record_dtype, record_skip=0, count=None):
-    # Read count records (default all) from the file object fid skipping the first record_skip records. Restores the
-    # position of the file object after reading.
-    if count is None:
-        count = -1
-
-    pos = fid.tell()
-    fid.seek(HEADER_LENGTH, 0)
-    fid.seek(record_skip * record_dtype.itemsize, 1)
-    rec = np.fromfile(fid, record_dtype, count=count)
-    fid.seek(pos)
-
-    return rec
-
-
-def estimate_record_count(file_path, record_dtype):
-    # Estimate the number of records from the file size
-    file_size = os.path.getsize(file_path)
-    file_size -= HEADER_LENGTH
-
-    if file_size % record_dtype.itemsize != 0:
-        warnings.warn('File size is not divisible by record size (some bytes unaccounted for)')
-
-    return file_size / record_dtype.itemsize
-
-
-def parse_neuralynx_time_string(time_string):
-    # Parse a datetime object from the idiosyncratic time string in Neuralynx file headers
-    try:
-        tmp_date = [int(x) for x in time_string.split()[4].split('/')]
-        tmp_time = [int(x) for x in time_string.split()[-1].replace('.', ':').split(':')]
-        tmp_microsecond = tmp_time[3] * 1000
-    except:
-        warnings.warn('Unable to parse time string from Neuralynx header: ' + time_string)
-        return None
-    else:
-        return datetime.datetime(tmp_date[2], tmp_date[0], tmp_date[1],  # Year, month, day
-                                 tmp_time[0], tmp_time[1], tmp_time[2],  # Hour, minute, second
-                                 tmp_microsecond)
-
-
-def parse_neuralynx_time_string_new(time_string):
-    # Parse a datetime object from the idiosyncratic time string in Neuralynx file headers
-    try:
-        if time_string == 'File was not closed properly':
-            return None
-        else:
-            tmp_date = [int(x) for x in time_string.split()[0].split('/')]
-            tmp_time = [int(x) for x in time_string.split()[-1].split(':')]
-            date_list = tmp_date + tmp_time
-            return datetime.datetime(*date_list)
-    except:
-        warnings.warn('Unable to parse time string from Neuralynx header: ' + time_string)
-        return None
-
-
 def check_ncs_records(records):
-    # Check that all the records in the array are "similar" (have the same sampling frequency etc.
-    dt = np.diff(records['TimeStamp'])
+    # Check that all the records in the array are "similar"
+    # (have the same sampling frequency etc.)
+
+    # first check if empty - if so, skip other checks
+    is_empty = len(records) == 0
+    if is_empty:
+        warnings.warn('The file does not contain any data to read (apart '
+                      'from the header)')
+        return False
+
+    dt = np.diff(records['TimeStamp']).astype(int)  # uint by default
     dt = np.abs(dt - dt[0])
+    good_n_valid_samples = records['NumValidSamples'] == 512
+
     if not np.all(records['ChannelNumber'] == records[0]['ChannelNumber']):
         warnings.warn('Channel number changed during record sequence')
         return False
     elif not np.all(records['SampleFreq'] == records[0]['SampleFreq']):
-        warnings.warn('Sampling frequency changed during record sequence')
+        warnings.warn('Sampling frequency changed during the sequence '
+                      'of records')
         return False
-    elif not np.all(records['NumValidSamples'] == 512):
-        warnings.warn('Invalid samples in one or more records')
+    elif not np.all(good_n_valid_samples[:-1]):
+        # [:-1] above is to ignore the last record - can be incomplete
+        n_bad = np.sum(~good_n_valid_samples)
+        warnings.warn(f'Invalid samples in {n_bad} records')
         return False
     elif not np.all(dt <= 1):
         warnings.warn('Time stamp difference tolerance exceeded')
@@ -260,67 +319,59 @@ def check_ncs_records(records):
         return True
 
 
-def load_ncs(file_path, load_time=True, rescale_data=True, signal_scaling=MICROVOLT_SCALING):
-    # Load the given file as a Neuralynx .ncs continuous acquisition file and extract the contents
-    file_path = os.path.abspath(file_path)
-    with open(file_path, 'rb') as fid:
-        raw_header = read_raw_header(fid)
-        records = read_records(fid, NCS_RECORD)
-
-    header = parse_header(raw_header)
-    check_ncs_records(records)
-
-    # Reshape (and rescale, if requested) the data into a 1D array
-    data = records['Samples'].ravel()
-    #data = records['Samples'].reshape((NCS_SAMPLES_PER_RECORD * len(records), 1))
+def _handle_scaling(data, header, rescale_data, signal_scaling):
     if rescale_data:
         try:
-            # ADBitVolts specifies the conversion factor between the ADC counts and volts
-            data = data.astype(np.float64) * (np.float64(header['ADBitVolts']) * signal_scaling[0])
+            # ADBitVolts specifies the conversion factor between the ADC
+            # counts and volts
+            data = data.astype(np.float64) * (np.float64(header['ADBitVolts'])
+                                              * signal_scaling[0])
         except KeyError:
-            warnings.warn('Unable to rescale data, no ADBitVolts value specified in header')
+            warnings.warn('Unable to rescale data, ADBitVolts value '
+                          'not specified in the header')
             rescale_data = False
+    data_units = signal_scaling[1] if rescale_data else 'ADC counts'
 
-    # Pack the extracted data in a dictionary that is passed out of the function
-    ncs = dict()
-    ncs['file_path'] = file_path
-    ncs['raw_header'] = raw_header
-    ncs['header'] = header
-    ncs['data'] = data
-    ncs['data_units'] = signal_scaling[1] if rescale_data else 'ADC counts'
-    ncs['sampling_rate'] = records['SampleFreq'][0]
-    ncs['channel_number'] = records['ChannelNumber'][0]
-    ncs['timestamp'] = records['TimeStamp']
-
-    # Calculate the sample time points (if needed)
-    if load_time:
-        num_samples = data.shape[0]
-        times = np.interp(np.arange(num_samples), np.arange(0, num_samples, 512), records['TimeStamp']).astype(np.uint64)
-        ncs['time'] = times
-        ncs['time_units'] = u'µs'
-
-    return ncs
+    return data, data_units
 
 
-def load_nev(file_path):
-    # Load the given file as a Neuralynx .nev event file and extract the contents
-    file_path = os.path.abspath(file_path)
-    with open(file_path, 'rb') as fid:
-        raw_header = read_raw_header(fid)
-        records = read_records(fid, NEV_RECORD)
+def _add_time(ncs, timestamp, n_records, n_samples):
+    if n_records > 0:
+        from_samples = np.arange(0, n_samples, 512)
+        to_samples = np.arange(0, n_samples)
 
-    header = parse_header(raw_header)
+        times = np.interp(
+            to_samples, from_samples, timestamp).astype(np.uint64)
+    else:
+        times = np.array([], dtype=np.uint64)
 
-    # Check for the packet data size, which should be two. DISABLED because these seem to be set to 0 in our files.
-    #assert np.all(record['pkt_data_size'] == 2), 'Some packets have invalid data size'
+    ncs['time'] = times
+    ncs['time_units'] = u'µs'
 
 
-    # Pack the extracted data in a dictionary that is passed out of the function
-    nev = dict()
-    nev['file_path'] = file_path
-    nev['raw_header'] = raw_header
-    nev['header'] = header
-    nev['records'] = records
-    nev['events'] = records[['pkt_id', 'TimeStamp', 'event_id', 'ttl', 'Extra', 'EventString']]
+def write_ncs(filename, records, raw_header):
+    """
+    Write Neuralynx .ncs file with the given records and raw header.
 
-    return nev
+    Parameters
+    ----------
+    filename : str
+        Path to output .ncs file.
+    records : np.ndarray
+        Structured array with dtype as defined in NCS_RECORD.
+    raw_header : bytes
+        16 kB header (can be modified or unchanged).
+    """
+    if not isinstance(records, np.ndarray) or records.dtype != NCS_RECORD:
+        raise ValueError("records must be a structured np.ndarray with dtype"
+                         " defined as in NCS_RECORD")
+
+    # Pad or trim header to exactly 16 kB
+    raw_header = raw_header.strip(b'\0')
+    if len(raw_header) > HEADER_LENGTH:
+        raise ValueError("Header too long (exceeds 16 KB)")
+    padded_header = raw_header + b'\0' * (HEADER_LENGTH - len(raw_header))
+
+    with open(filename, 'wb') as f:
+        f.write(padded_header)
+        records.tofile(f)

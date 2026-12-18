@@ -1,13 +1,19 @@
+from numbers import Number
+
 import numpy as np
 
 
-# TODO - title is now removed, so for groupby it would be good to specify the
-#        groupby coord name in legend "title"
-# TODO - allow for colors (use ``mpl.colors.to_rgb('C1')`` etc.)
+# TODO: title is now removed, so for groupby it would be good to specify the
+#       groupby coord name in legend "title"
+# TODO: when using col and row consider placing the legend in only one of
+#       the subplots or outside (on the margins)
+# TODO: check if using some functionality from seaborn makes sense
+#       seaborn.axisgrid.FacetGrid, seaborn._core.subplots
 def plot_shaded(arr, reduce_dim=None, groupby=None, ax=None,
                 x_dim=None, legend=True, legend_pos=None, colors=None,
-                labels=True, **kwargs):
-    '''Plot spike rate with standard error of the mean.
+                labels=True, col=None, row=None, errorbar='se', n_boot=0,
+                seed=None, **kwargs):
+    '''Plot spike rate with a shaded error interval.
 
     Parameters
     ----------
@@ -15,10 +21,10 @@ def plot_shaded(arr, reduce_dim=None, groupby=None, ax=None,
         Xarray with at least two dimensions: one is plotted along the x axis
         (this is controlled with ``x_dim`` argument); the other is reduced
         by averaging (see ``reduce_dim`` argument below). The averaged
-        dimension also gives rise to the standard error of the mean, which is
-        plotted as a shaded area.
+        dimension also gives rise to the error interval, which is plotted as
+        a shaded area.
     reduce_dim : str
-        The dimension to reduce (average). The standard error is also computed
+        The dimension to reduce (average). The error interval is also computed
         along this dimension. If ``reduce_dim`` is ``None`` (default) then the
         following dimensions are tested in this order: ``['trial', 'fold',
         'perm', 'permutation', 'cell', 'spike']``. If none of these dimensions
@@ -42,19 +48,101 @@ def plot_shaded(arr, reduce_dim=None, groupby=None, ax=None,
         is ``None`` which uses the default matplotlib color cycle.
     labels : bool
         Whether to add labels to the axes.
+    col : str | None
+        Dimension to use for creating column facets. Each unique value in this
+        dimension will be plotted in a separate column. Default is ``None``.
+    row : str | None
+        Dimension to use for creating row facets. Each unique value in this
+        dimension will be plotted in a separate row. Default is ``None``.
+    errorbar : str, (str, number) tuple, callable or None
+        Error interval to show as a shaded area. Uses seaborn-style
+        specification, can be either:
+        * ``'ci'`` - confidence interval;
+        * ``'pi'`` - percentile interval;
+        * ``'se'`` - standard error of the mean;
+        * ``'sd'`` - standard deviation;
+        * a tuple with the method name (any of the above) and a level, for
+          example ``('ci', 99)`` for a 99% confidence interval;
+        * a callable mapping a vector to a ``(min, max)`` interval;
+        * or ``None`` to hide the interval.
+        Defaults to ``'se'``.
+    n_boot : int
+        Number of bootstrap samples. When ``0`` (default), ``'ci'`` uses a
+        parametric t interval and ``'se'`` uses the analytic standard error.
+        When an integer, ``'ci'`` and ``'se'`` are estimated by bootstrap.
+    seed : int | numpy.random.Generator | numpy.random.RandomState | None
+        Seed or random number generator used when bootstrapping confidence
+        intervals. Defaults to ``None``.
     kwargs : dict
         Additional keyword arguments for the plot.
 
     Returns
     -------
-    ax : matplotlib.Axes
-        Axis with the plot.
+    ax : matplotlib.Axes | numpy.ndarray
+        Axis with the plot. If ``col`` or ``row`` are specified, returns an
+        array of axes.
     '''
+    _validate_errorbar_arg(errorbar)
+
+    # Handle faceting by col and row
+    if col is not None or row is not None:
+        import matplotlib.pyplot as plt
+
+        # Get unique values for row and col dimensions
+        n, has, is_dim, parent, vals = dict(), dict(), dict(), dict(), dict()
+        for ori, coord in zip(['col', 'row'], [col, row]):
+            has[ori], is_dim[ori], parent[ori], vals[ori] = check_coord(
+                arr, coord)
+            n[ori] = len(vals[ori])
+
+        # Create subplot grid
+        _, axes = plt.subplots(
+            n['row'], n['col'], figsize=(5 * n['col'], 4 * n['row']),
+            squeeze=False, sharex=True, sharey=True)
+
+        # Plot each facet
+        for row_idx, row_val in enumerate(vals['row']):
+            for col_idx, col_val in enumerate(vals['col']):
+                # Select data for this facet
+                arr_facet = arr
+                if has['row']:
+                    arr_facet = _select_by_coord(
+                        arr_facet, row, row_val, is_dim['row'], parent['row'])
+                if has['col']:
+                    arr_facet = _select_by_coord(
+                        arr_facet, col, col_val, is_dim['col'], parent['col'])
+
+                # Plot in the corresponding subplot
+                ax_ij = axes[row_idx, col_idx]
+                plot_shaded(arr_facet, reduce_dim=reduce_dim, groupby=groupby,
+                           ax=ax_ij, x_dim=x_dim, legend=legend,
+                           legend_pos=legend_pos, colors=colors, labels=labels,
+                           col=None, row=None, errorbar=errorbar,
+                           n_boot=n_boot, seed=seed, **kwargs)
+
+                # Add titles for facets
+                title_parts = []
+                if col_val is not None:
+                    title_parts.append(f'{col} = {col_val}')
+                if row_val is not None:
+                    title_parts.append(f'{row} = {row_val}')
+                if title_parts:
+                    ax_ij.set_title(', '.join(title_parts))
+
+        plt.tight_layout()
+        return axes if axes.size > 1 else axes[0, 0]
+
+    # squeeze length-one dimensions
+    msk_len_1 = np.array(arr.shape) == 1
+    if (msk_len_1).any():
+        to_squeeze = np.array(arr.dims)[np.array(arr.shape) == 1]
+        arr = arr.squeeze(to_squeeze)
+
     # auto-infer reduce_dim
     # ---------------------
     if reduce_dim is None:
         auto_reduce_dims = ['trial', 'fold', 'perm', 'permutation', 'cell',
-                            'spike']
+                            'spike', 'channel']
         if groupby is not None and groupby in auto_reduce_dims:
             auto_reduce_dims.remove(groupby)
 
@@ -64,11 +152,14 @@ def plot_shaded(arr, reduce_dim=None, groupby=None, ax=None,
                 break
 
     # if reduce_dim is still None - use the first dim for 2d array
-    if reduce_dim is None:
+    if reduce_dim is None and arr.ndim > 1:
         reduce_dim = arr.dims[0]
 
+    if reduce_dim is not None:
+        correct_ndim = 1
+
     # make sure enough dimensions to plot
-    plot_ndim = arr.ndim - 1  # -1 for reduce_dim
+    plot_ndim = arr.ndim - correct_ndim
     if groupby is not None and groupby in arr.dims:
         plot_ndim -= 1
 
@@ -95,13 +186,14 @@ def plot_shaded(arr, reduce_dim=None, groupby=None, ax=None,
 
     ax = plot_xarray_shaded(
         arr, reduce_dim=reduce_dim, x_dim=x_dim, groupby=groupby, ax=ax,
-        legend=legend, legend_pos=legend_pos, colors=colors, **kwargs
+        legend=legend, legend_pos=legend_pos, colors=colors,
+        errorbar=errorbar, n_boot=n_boot, seed=seed, **kwargs
     )
 
     # clean up ax title if groupby is used
     if groupby is not None:
         title = ax.get_title()
-        if groupby in title and ', ' in title:
+        if groupby in title:
             title = title.split(', ')
             title = [x for x in title if not x.startswith(groupby)]
             title = ', '.join(title)
@@ -130,7 +222,7 @@ def plot_shaded(arr, reduce_dim=None, groupby=None, ax=None,
 # TODO: allow different error shades
 def plot_xarray_shaded(arr, reduce_dim=None, x_dim='time', groupby=None,
                        ax=None, legend=True, legend_pos=None, colors=None,
-                       **kwargs):
+                       errorbar='se', n_boot=0, seed=None, **kwargs):
     """
     Plot xarray with error bar shade.
 
@@ -140,10 +232,10 @@ def plot_xarray_shaded(arr, reduce_dim=None, x_dim='time', groupby=None,
         Xarray with at least two dimensions: one is plotted along the x axis
         (this is controlled with ``x_dim`` argument); the other is reduced
         by averaging (see ``reduce_dim`` argument below). The averaged
-        dimension also gives rise to the standard error of the mean, which is
-        plotted as a shaded area.
+        dimension also gives rise to the error interval, which is plotted as
+        a shaded area.
     reduce_dim : str
-        The dimension to reduce (average). The standard error is also computed
+        The dimension to reduce (average). The error interval is also computed
         along this dimension. The default is ``'trial'``.
     x_dim : str
         Dimension to use for the x axis. The default is ``'time'``.
@@ -162,6 +254,25 @@ def plot_xarray_shaded(arr, reduce_dim=None, x_dim='time', groupby=None,
         List of RGB arrays to use as colors for condition groups. Can also be
         a dictionary linking condition names / values and RBG arrays. Default
         is ``None`` which uses the default matplotlib color cycle.
+    errorbar : str, (str, number) tuple, callable or None
+        Error interval to show as a shaded area. Uses seaborn-style
+        specification, can be either:
+        * ``'ci'`` - confidence interval;
+        * ``'pi'`` - percentile interval;
+        * ``'se'`` - standard error of the mean;
+        * ``'sd'`` - standard deviation;
+        * a tuple with the method name (any of the above) and a level, for
+          example ``('ci', 99)`` for a 99% confidence interval;
+        * a callable mapping a vector to a ``(min, max)`` interval;
+        * or ``None`` to hide the interval.
+        Defaults to ``'se'``.
+    n_boot : int
+        Number of bootstrap samples. When ``0`` (default), ``'ci'`` uses a
+        parametric t interval and ``'se'`` uses the analytic standard error.
+        When an integer, ``'ci'`` and ``'se'`` are estimated by bootstrap.
+    seed : int | numpy.random.Generator | numpy.random.RandomState | None
+        Seed or random number generator used when bootstrapping confidence
+        intervals. Defaults to ``None``.
     kwargs : dict
         Additional keyword arguments for the plot.
 
@@ -173,75 +284,309 @@ def plot_xarray_shaded(arr, reduce_dim=None, x_dim='time', groupby=None,
     import matplotlib.pyplot as plt
     assert reduce_dim is not None
 
+    errorbar_method, errorbar_level = _validate_errorbar_arg(errorbar)
+
     if ax is None:
         _, ax = plt.subplots()
 
-    # compute mean, std and n
+    # compute mean and error interval
     if groupby is not None:
-        arr = arr.groupby(groupby)
+        arr_grouped = arr.groupby(groupby)
+    else:
+        arr_grouped = arr
 
-    # calculate standard error of the mean
-    avg = arr.mean(dim=reduce_dim)
-    std = arr.std(dim=reduce_dim)
-    n = arr.count(dim=reduce_dim)
-    std_err = std / np.sqrt(n)
-    ci_low = avg - std_err
-    ci_high = avg + std_err
+    avg = arr_grouped.mean(dim=reduce_dim)
+
+    ci_low, ci_high = _compute_error_interval(
+        arr, arr_grouped, avg, reduce_dim, groupby,
+        errorbar_method, errorbar_level,
+        n_boot=n_boot, seed=seed
+    )
 
     # handle colors
+    group_names = (avg.coords[groupby].values if groupby is not None
+                   else ['base'])
+
     if colors is not None:
-        if groupby is not None:
-            group_names = avg.coords[groupby].values
-            n_groups = len(group_names)
-        else:
-            n_groups = 1
-            group_names = ['base']
+        n_groups = len(group_names)
+        if isinstance(colors, str):
+            colors = [colors] * n_groups
 
-            if len(colors) > 1:
-                colors = [colors]
-
-        assert len(colors) == n_groups
+        # Convert to dict if a list/tuple of colors is passed
         if isinstance(colors, (list, tuple, np.ndarray)):
-            assert all(isinstance(x, (list, tuple, np.ndarray)) for x in colors)
-            colors = {group: color for group, color in zip(group_names, colors)}
+            if len(colors) != n_groups:
+                raise ValueError(f"Expected {n_groups} colors, got {len(colors)}.")
+            color_map = {
+                group: _verify_color(color)
+                for group, color in zip(group_names, colors)
+            }
+        elif isinstance(colors, dict):
+            color_map = {k: _verify_color(v) for k, v in colors.items()}
+            if not all(group in color_map for group in group_names):
+                missing = list(set(group_names) - set(color_map.keys()))
+                raise ValueError(f"Missing colors for: {missing}")
         else:
-            assert all(name in colors.keys() for name in group_names)
-            assert all(isinstance(x, (list, tuple, np.ndarray))
-                       for x in colors.values())
+            raise TypeError("colors must be a string, list, tuple, np.ndarray"
+                            f", or dict, got {type(colors)}.")
+    else:
+        # default matplotlib colors
+        color_map = {name: ax._get_lines.get_next_color()
+                     for name in group_names}
 
     # plot each line with error interval
     if groupby is not None:
-        sel = {groupby: 0}
-        for val in avg.coords[groupby]:
-            val = val.item()
-            sel[groupby] = val
+        for val in group_names:
+            sel = {groupby: val}
 
-            add_arg = {'color': colors[val]} if colors is not None else dict()
-            if len(kwargs) > 0:
-                line_args = add_arg.copy()
-                line_args.update(kwargs)
-                lines = avg.sel(**sel).plot(label=val, ax=ax, **line_args)
-            else:
-                lines = avg.sel(**sel).plot(label=val, ax=ax, **add_arg)
-            ax.fill_between(avg.coords[x_dim], ci_low.sel(**sel),
-                            ci_high.sel(**sel), alpha=0.3, linewidth=0,
-                            **add_arg)
+            color, line_args = _get_color_and_line_args(
+                color_map, val, **kwargs)
+
+            avg.sel(**sel).plot(label=val, ax=ax, **line_args)
+            if ci_low is not None:
+                ax.fill_between(avg.coords[x_dim], ci_low.sel(**sel),
+                                ci_high.sel(**sel), alpha=0.3, linewidth=0,
+                                color=color)
     else:
-        add_arg = {'color': colors['base']} if colors is not None else dict()
-        if len(kwargs) > 0:
-            line_args = add_arg.copy()
-            line_args.update(kwargs)
-            lines = avg.plot(ax=ax, **line_args)
-        else:
-            lines = avg.plot(ax=ax, **add_arg)
-        ax.fill_between(avg.coords[x_dim], ci_low, ci_high, linewidth=0,
-                        alpha=0.3, **add_arg)
+        color, line_args = _get_color_and_line_args(
+                color_map, 'base', **kwargs)
+
+        avg.plot(ax=ax, **line_args)
+        if ci_low is not None:
+            ax.fill_between(avg.coords[x_dim], ci_low, ci_high, linewidth=0,
+                            alpha=0.3, color=color)
 
     if groupby is not None and legend:
         pos = 'best' if legend_pos is None else legend_pos
         ax.legend(title=f'{groupby}:', loc=pos)
 
-    return lines[0].axes
+    return ax
+
+
+def _validate_errorbar_arg(arg):
+    default_levels = {'ci': 95, 'pi': 95, 'se': 1, 'sd': 1}
+    usage = '`errorbar` must be a callable, string, or (string, number) tuple'
+
+    if arg is None:
+        return None, None
+    if callable(arg):
+        return arg, None
+    if isinstance(arg, str):
+        method = arg
+        level = default_levels.get(method, None)
+    elif isinstance(arg, tuple) and len(arg) == 2:
+        method, level = arg
+    else:
+        raise TypeError(usage)
+
+    if method not in default_levels:
+        options = ', '.join([f"'{opt}'" for opt in default_levels])
+        raise ValueError(f'errorbar must be one of {options}.')
+    if not isinstance(level, Number):
+        raise TypeError(usage)
+
+    return method, level
+
+
+def _validate_n_boot(n_boot):
+    if not isinstance(n_boot, Number) or int(n_boot) != n_boot or n_boot < 0:
+        raise ValueError('n_boot must be a non-negative integer.')
+
+
+def _compute_error_interval(arr, arr_grouped, avg, reduce_dim, groupby,
+                            errorbar_method, errorbar_level, n_boot=0,
+                            seed=None):
+    _validate_n_boot(n_boot)
+    rng = _check_random_state(seed, errorbar_method, n_boot)
+
+    if errorbar_method is None:
+        return None, None
+    elif errorbar_method == 'sd':
+        err = arr_grouped.std(dim=reduce_dim, ddof=1) * errorbar_level
+        return avg - err, avg + err
+    elif errorbar_method == 'se':
+        if n_boot == 0:
+            err = _standard_error(arr_grouped, reduce_dim)
+        else:
+            err = _bootstrap_error_interval(
+                arr, groupby, reduce_dim, None, n_boot, rng, False
+            )
+        err = err * errorbar_level
+        return avg - err, avg + err
+    elif errorbar_method == 'pi':
+        edge = (100 - errorbar_level) / 2
+        q = [edge / 100, (100 - edge) / 100]
+        interval = arr_grouped.quantile(q, dim=reduce_dim)
+    elif errorbar_method == 'ci':
+        if n_boot == 0:
+            return _parametric_confidence_interval(
+                arr_grouped, avg, reduce_dim, errorbar_level
+            )
+        interval = _bootstrap_error_interval(
+            arr, groupby, reduce_dim, errorbar_level, n_boot, rng, True
+        )
+    else:
+        if groupby is None:
+            interval = _callable_interval(arr, reduce_dim, errorbar_method)
+        else:
+            interval = arr.groupby(groupby).map(
+                lambda x: _callable_interval(
+                    x, reduce_dim, errorbar_method)
+            )
+
+    return _split_interval(interval)
+
+
+def _standard_error(arr, reduce_dim):
+    n = arr.count(dim=reduce_dim)
+    return arr.std(dim=reduce_dim, ddof=1) / np.sqrt(n)
+
+
+def _parametric_confidence_interval(arr_grouped, avg, reduce_dim, level):
+    import xarray as xr
+    from scipy import stats
+
+    n = arr_grouped.count(dim=reduce_dim)
+    df = n - 1
+    alpha = 1 - (level / 100)
+    crit = xr.apply_ufunc(lambda x: stats.t.ppf(1 - alpha / 2, x), df)
+    err = _standard_error(arr_grouped, reduce_dim) * crit
+
+    return avg - err, avg + err
+
+
+def _bootstrap_error_interval(arr, groupby, *args):
+    if groupby is None:
+        return _bootstrap_interval(arr, *args)
+    return arr.groupby(groupby).map(
+        lambda x: _bootstrap_interval(x, *args)
+    )
+
+
+def _split_interval(interval):
+    if 'quantile' in interval.dims:
+        return interval.isel(quantile=0), interval.isel(quantile=1)
+    return (interval.sel(errorbar_bound='low'),
+            interval.sel(errorbar_bound='high'))
+
+
+def _bootstrap_interval(arr, reduce_dim, level, n_boot, rng, return_ci=True):
+    import inspect
+    import xarray as xr
+    from scipy import stats
+
+    axis = arr.get_axis_num(reduce_dim)
+    kwargs = dict(
+        n_resamples=int(n_boot), vectorized=True, paired=False, axis=axis,
+        method='percentile', batch=min(int(n_boot), 1000)
+    )
+    if level is not None:
+        kwargs['confidence_level'] = level / 100
+
+    has_rng_arg = 'rng' in inspect.signature(stats.bootstrap).parameters
+    rng_arg = 'rng' if has_rng_arg else 'random_state'
+    kwargs[rng_arg] = rng
+
+    res = stats.bootstrap((arr.values,), np.nanmean, **kwargs)
+    dims = [dim for dim in arr.dims if dim != reduce_dim]
+    coords = {dim: arr.coords[dim] for dim in dims if dim in arr.coords}
+
+    if return_ci:
+        data = np.stack(
+            [res.confidence_interval.low, res.confidence_interval.high],
+            axis=-1
+        )
+        return xr.DataArray(
+            data, dims=dims + ['errorbar_bound'],
+            coords={**coords, 'errorbar_bound': ['low', 'high']}
+        )
+
+    return xr.DataArray(res.standard_error, dims=dims, coords=coords)
+
+
+def _check_random_state(seed, method, n_boot):
+    if method not in ['se', 'ci'] or n_boot == 0:
+        return None
+    if isinstance(seed, (np.random.Generator, np.random.RandomState)):
+        return seed
+    return np.random.default_rng(seed)
+
+
+def _callable_interval(arr, reduce_dim, func):
+    def call_1d(vals):
+        vals = np.asarray(vals)
+        vals = vals[~np.isnan(vals)]
+        if len(vals) <= 1:
+            return np.array([np.nan, np.nan])
+        interval = np.asarray(func(vals), dtype=float)
+        if interval.shape != (2,):
+            raise ValueError('errorbar callable must return a length-2 '
+                             'interval.')
+        return interval
+
+    return _apply_interval_func(arr, reduce_dim, call_1d)
+
+
+def _apply_interval_func(arr, reduce_dim, func):
+    import xarray as xr
+
+    interval = xr.apply_ufunc(
+        func, arr, input_core_dims=[[reduce_dim]],
+        output_core_dims=[['errorbar_bound']], vectorize=True,
+        output_dtypes=[float]
+    )
+    return interval.assign_coords(errorbar_bound=['low', 'high'])
+
+
+def check_coord(xarr, coord_name):
+    if coord_name is None:
+        return False, False, None, [None]
+
+    is_dim = coord_name in xarr.dims
+    if is_dim:
+        return True, is_dim, None, np.unique(xarr.coords[coord_name].values)
+    else:
+        has_coord = coord_name in xarr.coords
+
+        if not has_coord:
+            raise ValueError(f'Coordinate "{coord_name}" not found.')
+
+        parent_coord = xarr.coords[coord_name].dims
+        n_parents = len(parent_coord)
+        if not n_parents == 1:
+            raise ValueError(f'Coordinate "{coord_name}" does not have exactly'
+                              ' 1 dimension attached (has dims: '
+                             f'{parent_coord}).')
+
+        return (has_coord, is_dim, parent_coord[0],
+                np.unique(xarr.coords[coord_name].values))
+
+
+def _select_by_coord(arr, coord, val, is_dim, parent_coord):
+    if is_dim:
+        return arr.sel({coord: val})
+    else:
+        if isinstance(val, str):
+            query = f'{coord} == "{val}"'
+        else:
+            query = f'{coord} == {val}'
+
+        return arr.query({parent_coord: query})
+
+
+def _verify_color(color):
+    import matplotlib.colors as mcolors
+
+    assert isinstance(color, (list, tuple, np.ndarray, str))
+    if isinstance(color, str):
+        return mcolors.to_rgb(color)
+    return color
+
+
+def _get_color_and_line_args(color_map, group_name, **kwargs):
+    c = color_map.get(group_name, None)
+    line_args = {'color': c} if c is not None else {}
+    line_args.update(kwargs)
+    return c, line_args
 
 
 # TODO: move to borsar sometime
@@ -270,7 +615,6 @@ def check_modify_progressbar(pbar, total=None):
             from tqdm import tqdm
             pbar = tqdm(total=total)
         else:
-            from sarna.utils import EmptyProgressbar
             pbar = EmptyProgressbar(total=total)
     elif isinstance(pbar, str):
         if pbar == 'notebook':
@@ -297,6 +641,9 @@ class EmptyProgressbar(object):
         self.total = total
 
     def update(self, val):
+        pass
+
+    def close(self):
         pass
 
 
@@ -710,50 +1057,54 @@ def _create_mask_from_window_str(window, frate):
 def add_highlights(arr, clusters, pvals, p_threshold=0.05, ax=None,
                    min_pval=0.001, bottom_extend=True, pval_text=True,
                    pval_fontsize=10, text_props=None):
-    '''Highlight significant clusters along the last array dimension.
+    """Shade significant clusters and optionally label their p values.
 
     Parameters
     ----------
     arr : xarray.DataArray | numpy.ndarray
-        xarray Data array or numpy array. Used only for axis coordinates.
-        If xarray, the last dimension is taken as x axis coordinates.
-        If numpy array, the values are assumed to be the x axis coordinates.
-    clusters : list of np.array
-        List of boolean arrays, where each array contains cluster membership
-        information (which points along the last array dimension contribute
-        to the given cluster).
-    pvals : list-like
-        List or array of cluster p values.
+        Supplies the x coordinate for each point in the cluster masks.
+        For a DataArray, coordinates come from the ``time`` dimension
+        if present, or from the last dimension otherwise. A NumPy array
+        supplies the x coordinates directly as a one-dimensional vector.
+    clusters : list of numpy.ndarray
+        One boolean mask per cluster. Each ``True`` entry marks an x
+        coordinate in ``arr`` that belongs to that cluster.
+    pvals : array_like of shape (n_clusters,) or ``None``
+        One p value per cluster, in the same order as ``clusters``.
+        If ``None``, the function returns immediately.
     p_threshold : float
         Alpha significance threshold. Clusters with p value below this
         threshold will be shown.
-    ax : matplotlib.Axes | None
-        Axis to plot to. Optional, defaults to ``None`` - which creates the
-        axis automatically.
+    ax : matplotlib.Axes | ``None``
+        Axis to plot to. If ``None``, use the current axes, creating one
+        only if needed.
     min_pval : float
-        Minimum meaningful p value. P values below this value will be displayed
-        as this value. This is to avoid p = 0, which can result in the cluster
-        based permutation test, when no cluster from the null distribution had
-        stronger summary statistic than the observed cluster. ``min_pval`` is
-        best defined as ``1 / n_permutations``.
+        P value display cutoff: smaller p values are labeled
+        ``p < min_pval``.
+        This affects formatting only, not the p values or significance
+        threshold. Can be used to match the test's p-value resolution,
+        when ``p = 0.`` was returned by the permutation test, for
+        example.
     bottom_extend : bool
         Whether to extend the lower limits of y axis when adding bottom
         significance bars. Defaults to ``True``.
     pval_text : bool
-        Whether to add p value text boxes to respective cluster ranges in the
-        plot. Defaults to ``True``.
-    text_props : dict | None
-        Dictionary with text properties for p value text boxes. If None,
-        defaults to
-        ``{'boxstyle': 'round', 'facecolor': 'white', 'alpha': 0.75, edgecolor='gray'}``.
+        Whether to show a box with the p value for each highlighted
+        cluster. Defaults to ``True``.
     pval_fontsize : int
-        Font size for the p value text.
+        Font size of the p value labels.
+    text_props : dict | ``None``
+        Appearance of the box around each p value label. For example,
+        ``{'facecolor': 'yellow'}`` gives the boxes a yellow background.
+        Accepts Matplotlib ``bbox`` properties. The default is a rounded
+        white box with a gray edge and an alpha of 0.75.
 
     Returns
     -------
-    ax : matplotlib.Axes
-        Axis with the plot.
-    '''
+    ax : matplotlib.Axes | ``None``
+        The axes used for the highlights, or ``None`` when ``pvals``
+        is ``None``.
+    """
     import matplotlib.pyplot as plt
     from borsar.viz import highlight
 
@@ -773,20 +1124,19 @@ def add_highlights(arr, clusters, pvals, p_threshold=0.05, ax=None,
     if pvals is None:
         return
 
+    pvals = np.asarray(pvals)
     pvals_significant = pvals < p_threshold
 
     if isinstance(arr, np.ndarray):
         x_coords = arr
     elif has_xarray and isinstance(arr, xr.DataArray):
-        last_dim = arr.dims[-1]
+        last_dim = arr.dims[-1] if 'time' not in arr.dims else 'time'
         x_coords = arr.coords[last_dim].values
     else:
         raise RuntimeError('The `arr` has to be either a numpy array or'
                            'xarray.DataArray.')
 
     extend_textbox_x = 4
-
-    clusters_x_sorting = np.argsort([np.where(x)[0][0] for x in clusters])
 
     if pvals_significant.any():
         from borsar.viz import highlight
@@ -811,13 +1161,16 @@ def add_highlights(arr, clusters, pvals, p_threshold=0.05, ax=None,
 
         # FIXME: put this into a separate function
         if pval_text:
+            clusters_x_sorting = np.argsort(
+                [np.where(x)[0][0] for x in sig_clusters])
+            pvals = pvals[sig_idx]
+
             texts = list()
+
             for ix in clusters_x_sorting:
-                if not pvals_significant[ix]:
-                    continue
 
                 this_pval = pvals[ix]
-                text_x = np.mean(x_coords[clusters[ix]])
+                text_x = np.mean(x_coords[sig_clusters[ix]])
 
                 if this_pval < min_pval:
                     p_txt = 'p < {:.3f}'.format(min_pval)
@@ -884,10 +1237,10 @@ def align_axes_limits(axes=None, ylim=True, xlim=False):
             set_lim[lim](limits[lim])
 
 
-# TODO - move this to separate submodule .waveform ?
-# TODO - the API could be better / simplified: low level function that
-#        takes just waveform array and high-level function that takes
-#        Spikes object and cell indices (currently only one cell is supported)
+# TODO: move this to separate submodule .waveform ?
+# TODO: the API could be better / simplified: low level function that
+#       takes just waveform array and high-level function that takes
+#       Spikes object and cell indices (currently only one cell is supported)
 def calculate_perceptual_waveform_density(spk, cell_idx, take_n=15):
     """
     Experimental measure of "perceptual" waveform density.

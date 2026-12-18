@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 import pylabianca as pln
-from pylabianca.utils import has_elephant, find_index
-from pylabianca.testing import ft_data, spk_epochs
+from pylabianca.utils import has_elephant, has_numba, find_index
+from pylabianca.testing import ft_data, spk_epochs, random_spikes
 
 
 @pytest.mark.skipif(not has_elephant(), reason="requires elephant")
@@ -68,7 +68,7 @@ def test_firing_rate_against_elephant(spk_epochs):
 
 
 def test_time_centering():
-    spk = pln.utils.create_random_spikes(n_cells=3, n_trials=10)
+    spk = random_spikes(n_cells=3, n_trials=10)
 
     fr = spk.spike_rate()
     zero_dist = np.abs(fr.time - 0).min().item()
@@ -78,6 +78,47 @@ def test_time_centering():
 
     assert zero_dist > zero_dist2
     assert zero_dist2 == 0.
+
+
+def test_spike_rate_count_running_window():
+    spk = random_spikes(n_cells=3, n_trials=10)
+
+    fr = spk.spike_rate(winlen=0.5)
+    counts = spk.spike_rate(winlen=0.5, count=True)
+
+    np.testing.assert_array_equal(fr.values / 2, counts.values)
+    assert fr.dtype == float
+    assert counts.dtype == int
+    assert fr.name == 'firing rate'
+    assert counts.name == 'spike count'
+    assert fr.attrs['unit'] == 'Hz'
+    assert counts.attrs['unit'] == 'n'
+
+
+def test_spike_rate_count_fixed_window():
+    spk = random_spikes(n_cells=3, n_trials=10)
+
+    fr = spk.spike_rate(tmin=0., tmax=0.5, step=False)
+    counts = spk.spike_rate(tmin=0., tmax=0.5, step=False, count=True)
+
+    np.testing.assert_array_equal(fr.values / 2, counts.values)
+    assert fr.dtype == float
+    assert counts.dtype == int
+
+
+@pytest.mark.skipif(not has_numba(), reason="requires numba")
+def test_spike_rate_count_numba_matches_numpy():
+    spk = random_spikes(n_cells=3, n_trials=10)
+
+    fr_numpy = spk.spike_rate(winlen=0.5)
+    fr_numba = spk.spike_rate(winlen=0.5, backend='numba')
+    counts_numpy = spk.spike_rate(winlen=0.5, count=True)
+    counts_numba = spk.spike_rate(winlen=0.5, backend='numba', count=True)
+
+    np.testing.assert_array_equal(fr_numpy.values, fr_numba.values)
+    np.testing.assert_array_equal(counts_numpy.values, counts_numba.values)
+    np.testing.assert_array_equal(fr_numba.values / 2, counts_numba.values)
+    assert counts_numba.dtype == int
 
 
 def test_frate_writes_to_netcdf4(spk_epochs, tmp_path):
@@ -91,3 +132,33 @@ def test_frate_writes_to_netcdf4(spk_epochs, tmp_path):
     fr2 = xr.load_dataarray(fpath)
 
     assert fr.equals(fr2)
+
+
+def test_frate_no_spikes():
+    # test 01 - 1 cell with 0 spikes
+    # ------------------------------
+    spk = pln.SpikeEpochs([np.array([])], [np.array([])])
+
+    # compute firing rate
+    # BUT: could in future raise similar error (or warning) than spk.spike_denisty
+    #      as there is not enough time points for one FR step ...
+    fr = spk.spike_rate()
+
+    assert fr.shape == (1, 0, 0)
+
+    msg = (r"Convolution kernel length \(151 samples\) exceeds the length of "
+           r"the data \(0 samples\).")
+    with pytest.raises(ValueError, match=msg):
+        spk.spike_density()
+
+    # test 02 - 2 cells, one with spikes, one without
+    # -----------------------------------------------
+    tri = np.array([0, 0, 0, 1, 1, 2])
+    tim = np.array([-0.1, 0.8, 1.1, 0.2, 0.6, -0.3])
+    spk = pln.SpikeEpochs([tim, np.array([])], [tri, np.array([])])
+
+    fr = spk.spike_rate()
+    assert fr.shape == (2, 3, 117)
+
+    fd = spk.spike_density()
+    assert fd.shape == (2, 3, 551)

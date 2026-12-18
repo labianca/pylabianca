@@ -3,6 +3,7 @@
 ## DEV (upcoming version 0.4)
 
 * DEV: Set up automated testing on CircleCI and code coverage tracking with codecov.com
+* DEV: refactor `pylabianca.decoding.run_decoding_array()` to use private helpers for constructing the decoding estimator and cross-validation splitter.
 
 <br/>
 
@@ -11,32 +12,54 @@
 * API: `pylabianca.selectivity.compute_selectivity_continuous()` now returns an `xarray.Dataset` instead of dictionary of `xarray.DataArray` objects. This makes the output more convenient to work with (for example using `.sel()` to select elements of all items at the same time; or ability to use both `['key_name']` and `.key_name` to access items).
 * API: removed, now unnecessary, `ignore_below` argument of `pylabianca.selectivity.depth_of_selectivity()` function. It was used to ignore firing rate values below a certain threshold, but the issue of very small non-zero values was previously fixed (numerical error likely stemming from the fact convolution used fft under the hood).
 * API: removed `min_Hz` argument of `pylabianca.selectivity.compute_selectivity_continuous()`. It was used to ignore average firing rate values below a certain threshold, but such selection should be done by the user before calling the function.
+* API: removed stale `pylabianca.selectivity.compute_selectivity_windows()` in favor of selecting or averaging time windows before calling `pylabianca.selectivity.compute_selectivity_continuous()`.
 * API: removed `pylabianca.utils.find_cells_by_cluster_id()` in favor of a more universal `pylabianca.utils.find_cells()`. Instead of doing `pln.utils.find_cells_by_cluster_id([254], channel='A15')` and then `pln.utils.find_cells_by_cluster_id([1854], channel='A23')` one can use `pln.utils.find_cells(cluster=[254, 1854], channel=['A15', 'A23'])`.
+* API: `pylabianca.utils.assign_session_coord()` and therefore `pylabianca.analysis.extract_data()`, `pylabianca.analysis.dict_to_xarray()` and `pylabianca.analysis.xarray_to_dict()` now use `ses_coord` argument instead of previously named `ses_name`. `ses_name` still works, but will be deprecated in the next version.
+* API: `pylabianca.utils.data.create_random_spikes()` has been renamed and moved and is now `pylabianca.testing.random_spikes()`. `pylabianca.testing.gen_random_xarr()` has been renamed to `pylabianca.testing.random_xarray()`. `pylabianca.testing.create_multisession_data()` was renamed to `pylabinaca.testing.random_multisession_xarray()`. New function `pylabianca.testing.random_multisession_spikes()` was added - for creating a dictionary of multiple sessions of random spikes.
 
 <br/>
 
+* ENH: `pylabianca.selectivity.explained_variance()` and `depth_of_selectivity()` accept firing rates from multiple cells in one call. Both compute a separate value for each cell and time point. Silent cells have zero depth of selectivity. [PR #76](https://github.com/labianca/pylabianca/pull/76)
+* ENH: `pylabianca.io.read_nwb()` reads sorted spikes and optional single-electrode waveforms from NWB files. `read_events_nwb()` reads numeric event markers, and `read_intervals_nwb()` reads trial or other interval tables. All three use seconds on the NWB session clock. [PR #91](https://github.com/labianca/pylabianca/pull/91)
 * ENH: `Spikes` and `SpikeEpochs` can now be saved to FieldTrip data format. To maintain the input-output roundtrip (data saved and then read are identical) additional non-standard fields are added to the file when `.metadata` or `.cellinfo` are used. These additional fields should not conflict with using the file in FieldTrip.
 * ENH: `SpikeEpochs.spike_rate()` now has a `center_time` argument to allow firing rate time coordinate to be centered around zero (default is `center_time=False`).
+* ENH: `SpikeEpochs.spike_rate()` now has a `count` argument to return spike counts without normalizing by window length.
 * ENH: `Spikes.epoch()` with `backend='numba'` has been further sped up, it is now 30-40 times faster than numpy
 * ENH: `pylabianca.analysis.spike_centered_windows()` (previously `pylabianca.utils.spike_centered_windows()`) has been sped up twofold.
-* ENH: `pylabianca.analysis.xarray_to_dict()` has been sped up considerably. It relies on sessions being concatenated along the cell dimension (so each session being a contiguous block of cells).
+* ENH: `pylabianca.analysis.xarray_to_dict()` has been sped up considerably. It relies on sessions being concatenated along the dimension of the session coordinate (so each session is a contiguous block of observations, usually cells).
+* ENH: `pylabianca.analysis.xarray_to_dict()` can now split xarrays whose session information is defined along any single observation dimension, so the dimension does not have to be named `cell`.
+* ENH: `pylabianca.analysis.aggregate()` receives a `backend` argument that can be set to `'numba'` for per-cell execution (`per_cell=True`) speeding it up considerably.
 * ENH: add `pylabianca.utils._inherit_from_xarray()` to allow inheriting metadata (cell or trial-level additional information) from xarray DataArray to new xarray DataArray.
 * ENH: `pylabianca.analysis.dict_to_xarray()` now allows to pass dictionary of `xarray.Dataset` as input.
+* ENH: `pylabianca.analysis.dict_to_xarray()` has been improved to not drop coordinates that are not present in all sessions. Instead, missing coordinates in some of the sessions are filled with NA values appropriate for given coordinate type (e.g. NaN for float coordinates, empty string for string coordinates, etc.).
+* ENH: `pylabianca.utils.apply_dict()` for applying functions to all dictionary entries or trial selection / quering.
 * ENH: `SpikeEpochs.to_raw()` now takes `format` keyword argument, to allow binning SpikeEpochs into `mne.EpochsArray` object (`format='mne'`). The default is `format='numpy'`, which returns two numpy arrays (time and data array) as previously.
-* ENH: added `pylabianca.selectivity.compute_percent_selective()` - function to use on the results of `pylabianca.selectivity.compute_selectivity_continuous()` to calculate the percentage of selective cells. Allows to split the calculations according to `groupby` argument value, specify selectivity threshold (single value or percentile of the permutation distribution). It also performs the percentage calculations on the permutation distribution (this is useful when calculating time-resolved selectivity and using the permutation distribution of percentages in cluster-based permutation test).
+* ENH: added `pylabianca.selectivity.compute_percent_selective()` - function to use on the results of `pylabianca.selectivity.compute_selectivity_continuous()` to calculate the percentage of selective cells. Allows to split the calculations according to `groupby` argument value, specify selectivity threshold (single value or percentile of the permutation distribution). It computes the percentage on the permutation distribution (if provided) and uses it to calculate p value for the actual percentage selectivity. Can be used with time-resolved selectivity - the obtained time-resolved percentages for the actual data and the permutation distribution can be passed to a cluster-based permutation test.
 * ENH: added `pylabianca.selectivity.threshold_selectivity()` to transform selectivity statistics xarray into binary selective / non-selective mask based on a given threshold (single value or percentile of the permutation distribution).
 * ENH: added `pylabianca.analysis.aggregate()` to aggregate firing rate data. The aggregation is done by averaging the firing rate data over the trials dimension with optional grouping by one or more trial coordinates (conditions). The firing rate data can be optionally z-scored per-cell before aggregation. The function returns an xarray DataArray with aggregated firing rate data and accepts xarray DataArray or dictionary of xarray DataArray as input.
 * ENH: added `pylabianca.analysis.zscore_xarray()` to z-score firing rate data in xarray DataArray. The z-scoring is done separately for each level of coordinate specified in `groupby` argument. Additional argument `baseline` allows to z-score the data using a baseline period (specified as a time range tuple or a separate xarray DataArray).
 * ENH: added `pylabianca.selectivity.compute_selectivity_multisession()` to compute selectivity on a multisession dictionary (session name -> xarray). The output is an xarray.Dataset with concatenated session selectivity results (the order of the sessions in the output xarray.Dataset is the same as in the input dictionary).
+* ENH: `pylabianca.selectivity.compute_selectivity_continuous()` and `pylabianca.stats.permutation_test()` now accept `stat_fun='kruskal'` to use the nonparametric Kruskal-Wallis H statistic instead of the default t test / ANOVA F statistic.
 * ENH: added `pylabianca.stats.find_percentile_threshold()` used to calculate significance threshold for given statistic based on percentile of the permutation distribution.
 * ENH: `pylabianca.selectivity.compute_selectivity_continuous()` now can be also run with `n_perm=0`, returning only the selectivity statistics, without the permutation distribution or permutation-based threshold. Also `pylabianca.stats.permutation_test()` can now be run with `n_perm=0`, returning only the statistic values without the permutation distribution or permutation-based threshold.
+* ENH: `pylabianca.selectivity.zeta_test()` now accepts `return_type` argument with `return_type='xarray'` returning an `xarray.Dataset` that retains all cell metadata, similarly to what `pylabianca.selectivity.compute_selectivity_continuous()` returns.
+* ENH: `pylabianca.stats.cluster_based_test()` can now return `borsar.Clusters` object instead of ``(stat, clusters, pval)`` tuple. This behavior is optional and can be controlled by setting `return_clusters=True` (defaults to False but will change to True in the next version).
+The returned Clusters object retains the number of perumtations, compared condition and its levels in the `description` dictionary
+ENH: `pylabianca.stats.cluster_based_test()` now infers the statistical test to perform (paired vs unpaired) from the DataArray structure. This behavior is the new default (but can be overriden by seeting the `paired` argument)
+ENH: `pylabianca.stats.cluster_based_test()` no longer expects the observations dimention (`compare`) to be the first one in the passed DataArray when performing an unpaired (independent) test.
+* ENH: `pylabianca.viz.plot_shaded()` now allows to facet by condition into rows and columns using `row` and `col` arguments
+* ENH: allow passing colors by name to `colors` in `pylabianca.viz.plot_shaded()`.
+* ENH: `pylabianca.viz.plot_shaded()` now accepts an `errorbar` argument to control shaded intervals, including standard error, standard deviation, confidence intervals, percentile intervals and custom callable intervals.
 
 <br/>
 
+* FIX: `Spikes.xcorr()` and `SpikeEpochs.xcorr()` now count spike pairs that share an index in two different spike trains. Both the NumPy and Numba backends are faster. For a pair (A, B), positive lags mean that B fired after A. [PR #90](https://github.com/labianca/pylabianca/pull/90)
 * FIX: `pylabianca.analysis.xarray_to_dict()` used xarray `.groupby(session_coord)` to iterate over concatenated xarray and split it into dictionary of session name -> session xarray mappings. This had the unfortunate consequence of changing the order of sessions in the dictionary, if session order was not alphabetical in the concatenated xarray. Now `pylabianca.analysis.xarray_to_dict()` does not use `.groupby()` and preserves the order of sessions in the dictionary.
+* FIX: `pylabianca.decoding.run_decoding_array()` now constructs xarray fold coordinates correctly when using leave-one-out cross-validation with `n_splits='loo'`.
 * FIX: make `pylabianca.analysis.xarray_to_dict()` work also on arrays without cell x trial multi-dim coords (e.g. `('cell', 'trial')`), which are common after concatenating multiple sessions.
 * FIX: saving pylabianca created xarrays like firing rate to NetCDF now works without the need to clear attributes (previously a dictionary of coord units was stored in the attributes, which caused an error when writing the file).
 * FIX: `SpikeEpochs.n_spikes(per_epoch=True)` used spike rate calculation to count spikes in each epoch. This was unnecessary (and possibly slow) and in rare cases could lead to wrong results (probably numerical error when multiplying spike rate by window duration and immediately turning to int, without rounding). Now `SpikeEpochs.n_spikes(per_epoch=True)` counts spikes directly using `pylabianca.utils._get_trial_boundaries`.
+* FIX: `pylabianca.spike_distance.xcorr_hist()` now reports lag coordinates as bin centers instead of bin right edges.
 * FIX: mne compatibility - use the `copy=False` argument in `.get_data()` method (introduced in newer mne versions)
 * FIX: made `Spikes.epoch()` raise a more informative error when no `event_id` values were found in the provided `events` array. When some of the `event_id` values are missing, a warning is raised and the function proceeds with the available values.
 * FIX: fixed error when passing a single integer to `event_id` in `Spikes.epoch()`.
@@ -46,10 +69,17 @@
 * FIX: dataframe returned by `pylabianca.selectivity.cluster_based_selectivity()` had two unused columns (`'pev'` and `'peak_pev'`), where correct names should have been `'PEV'` and `'peak_PEV'`. Now corrected.
 * FIX: make `pylabianca.selectivity.assess_selectivity()` work when empty DataFrame is passed (no clusters found in `pylabianca.selectivity.cluster_based_selectivity()`).
 * FIX: `pylabianca.viz.plot_shaded()` auto-inferring of dimension to reduce (average) now correctly ignores `groupby` argument (if identical to one of the dimensions).
+* FIX: when using groupby in `pylabianca.viz.plot_shaded()` the axis title would often display the label of last condition plotted. This is now fixed, the groupby condition is not shown in the title.
 * FIX: `pylabianca.viz.plot_shaded()` now produces a clearer error when too many dimensional DataArray is used.
 * FIX: `pylabianca.utils._handle_cell_names()` (used internally in a few places) now works with NumPy >= 2.0.
 * FIX: `pylabianca.viz.plot_waveform()` (as well as `.plot_waveform()` methods of `Spikes` and `SpikeEpochs`) now produces a clearer error when no waveforms are present in the data.
 * FIX: fixed `pval_text=False` still giving p value text (but without text boxes) in `pylabianca.viz.add_highlights()`
+FIX: `pylabianca.stats.cluster_based_test()` no longer returns stats and clusters arrays being n_timepoints x 1 when performing a paired (repeated) test.
+* FIX: corrected `pylabianca.io.read_combinato()` group filtering.
+* FIX: fixed `pylabianca.io.from_spiketools(kind='times')` for 1D spike-time arrays.
+* FIX: `pylabianca.io.read_spikes_neo()` started raising errors on new pandas version when reading fieldtrip example spike data. Newer pandas for some reason started to generate StringArray columns when converting the header to pandas dataframe (although the docs seem to suggest that StringArray is experimental), which lead to TypeError when creating the `pylabinaca.Spikes()` object. This is now fixed.
+* FIX: `pylabianca.viz.add_highlights()` now correctly uses 'time' dimension as x coordinate, even if it is not the last dimension in the DataArray
+* FIX: `pylabianca.analysis.aggregate()` now works with `xarray.DataArray` input to `zscore` (previously it would raise an error). When aggregating a dictionary of DataArrays `zscore` (if in the form of arrays) has to be a matching dictionary of DataArrays as well.
 
 <br/>
 
@@ -69,6 +99,7 @@
 
 <br/>
 
+* ENH: implement fast ZETA test for comparing trials from two up to N conditions for each cell. The test is implemented in `pylabianca.selectivity.zeta_test()`. ZETA is a non-parametric test that compares the cumulative distributions of firing rates between conditions (see https://elifesciences.org/articles/71969). The current implementation is based on the zetapy package (https://pypi.org/project/zetapy/), but is much faster and compatible with pylabianca SpikeEpochs objects. The speedup with respect to zetapy depends on the computation backend used (``backend`` argument): the default numpy implementation is around 5 - 10 faster, while the numba implementation is around 20 - 40 times faster.
 * ENH: around 10-fold speed up to `Spikes.epoch()` (20-fold for thousands of spikes and epoching events)
 * ENH: further speed up to `Spikes.epoch()` (around 5 - 13-fold) is now also possible by using `backend='numba'` (if numba is installed)
 * ENH: added `n_jobs` argument to `pylabianca.selectivity.cluster_based_selectivity()` to allow for parallel processing of cells

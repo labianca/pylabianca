@@ -1,15 +1,58 @@
+import warnings
 import numpy as np
 
 
+def _kruskal_statistic(*arrays):
+    """Calculate vectorized Kruskal-Wallis H statistic."""
+    from scipy.stats import kruskal
+
+    return kruskal(*arrays, axis=0).statistic
+
+
+def _resolve_stat_fun(stat_fun, n_groups=None, tail=None):
+    """Get statistic function, tail, name and unit from user-facing input."""
+    if stat_fun is None:
+        stat_fun = 'auto'
+
+    if isinstance(stat_fun, str):
+        if stat_fun == 'kruskal':
+            stat_fun = _kruskal_statistic
+            if tail is None:
+                tail = 'pos'
+            stat_name = 'Kruskal H'
+            stat_unit = 'H'
+        elif stat_fun == 'auto':
+            if n_groups is None:
+                raise ValueError('n_groups must be provided for auto stat_fun.')
+            if tail is None and n_groups is not None:
+                tail = 'both' if n_groups == 2 else 'pos'
+            stat_name = 't value' if n_groups == 2 else 'F value'
+            stat_unit = stat_name[0]
+        else:
+            raise ValueError(
+                'stat_fun must be "auto", "kruskal" or callable.')
+    elif not callable(stat_fun):
+        raise ValueError('stat_fun must be "auto", "kruskal" or callable.')
+    else:
+        stat_name = getattr(stat_fun, '__name__', 'custom statistic')
+        stat_unit = 'stat'
+
+    return stat_fun, tail, stat_name, stat_unit
+
+
 # TODO: move to borsar
+# TODO: support xarrays and dimension reorg
 def permutation_test(*arrays, paired=False, n_perm=1_000, progress=False,
-                     return_pvalue=True, return_distribution=True, n_jobs=1):
+                     return_pvalue=True, return_distribution=True, n_jobs=1,
+                     stat_fun='auto', tail=None):
     '''Perform permutation test on the data.
 
     Parameters
     ----------
     *arrays : array_like
-        The arrays for which the permutation test should be performed.
+        The arrays for which the permutation test should be performed. The
+        observations are assumed to be in the first dimension. This dimension
+        is permuted.
     paired : bool
         Whether a paired (repeated measures) or unpaired test should be used.
     n_perm : int
@@ -22,7 +65,15 @@ def permutation_test(*arrays, paired=False, n_perm=1_000, progress=False,
     return_distribution : bool
         Whether to return the permutation distribution.
     n_jobs : int
-        Number of jobs to run in parallel.
+        Number of jobs to run the permutations in parallel.
+    stat_fun : {'auto', 'kruskal'} | callable
+        Function used to calculate the test statistic. ``'auto'`` infers the
+        statistic from the number of groups and ``paired``. ``'kruskal'`` uses
+        the nonparametric Kruskal-Wallis H statistic. A callable can be passed
+        for custom statistics.
+    tail : {'both', 'pos', 'neg'} | None
+        Tail of the test. If ``None``, ``'both'`` is used for two groups and
+        ``'pos'`` for more than two groups.
 
     Returns
     -------
@@ -35,12 +86,17 @@ def permutation_test(*arrays, paired=False, n_perm=1_000, progress=False,
         then only the statistic is returned (numpy.ndarray). Only statistic is
         returned also when `n_perm=0`.
     '''
-    import borsar
-
     n_groups = len(arrays)
-    tail = 'both' if n_groups == 2 else 'pos'
-    stat_fun = borsar.stats._find_stat_fun(n_groups=n_groups, paired=paired,
-                                            tail=tail)
+    stat_fun, tail, _, _ = _resolve_stat_fun(
+        stat_fun, n_groups=n_groups, tail=tail)
+
+    needs_borsar = stat_fun == 'auto' or n_perm > 0
+    if needs_borsar:
+        import borsar
+
+    if stat_fun == 'auto':
+        stat_fun = borsar.stats._find_stat_fun(
+            n_groups=n_groups, paired=paired, tail=tail)
 
     has_xarr = all(['DataArray' in str(type(x)) for x in arrays])
     if has_xarr:
@@ -105,10 +161,10 @@ def permutation_test(*arrays, paired=False, n_perm=1_000, progress=False,
             return stat
 
 
-# TODO: auto-infer paired from xarray
 def cluster_based_test(frate, compare='image', cluster_entry_pval=0.05,
-                       paired=False, stat_fun=None, n_permutations=1_000,
-                       n_stat_permutations=0, tail=None, progress=True):
+                       paired=None, stat_fun=None, n_permutations=1_000,
+                       n_stat_permutations=0, tail=None, progress=True,
+                       return_clusters=None):
     '''Perform cluster-based tests on firing rate data.
 
     Performs cluster-based test (ANOVA or t test, depending on the data) on
@@ -130,22 +186,32 @@ def cluster_based_test(frate, compare='image', cluster_entry_pval=0.05,
         categories to test selectivity for.
     cluster_entry_pval : float
         p value used as a cluster-entry threshold. The default is ``0.05``.
-    paired : bool
+    paired : bool | None
         Whether a paired (repeated measures) or unpaired test should be used.
+        Defaults to ``None`` which infers the type of test from the structure
+        of the DataArray.
+    return_clusters : bool
+        Whether to return a ``borsar.Clusters`` object instead of a
+        ``(stat, clusters, pval)`` tuple.
 
     Returns
     -------
-    stats : numpy.ndarray
-        Anova F statistics for every time point.
+    stats : numpy.ndarray | borsar.Clusters
+        Value of the test statistic for every time point. If
+        ``return_clusters=True``, then a ``borsar.Clusters`` object is
+        returned instead.
     clusters : list of numpy.ndarray
-        List of cluster memberships.
+        List of cluster memberships. Only returned if ``return_clusters=False``.
     pval : numpy.ndarray
-        List of p values from anova.
+        List of p values from anova. Only returned if ``return_clusters=False``.
     '''
     from borsar.cluster import permutation_cluster_test_array
 
-    # TODO: check if theres is a condition dimension (if so -> paired)
-    arrays = [arr.values for _, arr in frate.groupby(compare)]
+    if return_clusters is None:
+        return_clusters = False
+        _warn_return_clusters_change('(stats, clusters, pvals)')
+
+    arrays, levels, dimnames, paired = _prepare_arrays(frate, compare, paired)
 
     if tail is None:
         n_groups = len(arrays)
@@ -157,7 +223,74 @@ def cluster_based_test(frate, compare='image', cluster_entry_pval=0.05,
         n_permutations=n_permutations, n_stat_permutations=n_stat_permutations,
         progress=progress)
 
+    if return_clusters:
+        from borsar.cluster.obj import Clusters
+        dimcoords = [frate.coords[dimname].values for dimname in dimnames]
+        desc = {'compare': compare, 'levels': levels, 'paired': paired,
+                'tail': tail, 'n_permutations': n_permutations,
+                'n_stat_permutations': n_stat_permutations,
+                'cluster_entry_p_threshold': cluster_entry_pval}
+        return Clusters(stat, clusters=clusters, pvals=pval,
+                        dimnames=dimnames, dimcoords=dimcoords,
+                        description=desc)
+
     return stat, clusters, pval
+
+
+# TODO: looking for reduced dimensions, transposing, etc. should be checked
+#       against other xarray helpers to de-duplicate (some code present in
+#       selectivity module for xarray construction!)
+def _prepare_arrays(frate, compare, paired):
+    '''Extract and convert arrays format expected by the cluster based test.
+
+    Additionally: a) returns inferred dimnames for the stats array after
+    conducting the test and b) auto-detects if paired test should be conducted
+    based on the DataArray structure.'''
+
+    if compare not in frate.coords:
+        raise ValueError(f'``compare`` ("{compare}") was not found in'
+                         ' the provided DataArray coordinates.')
+
+    # extract the arrays grouped by the comapre condition
+    arrays, levels = list(), list()
+    for lvl, arr in frate.groupby(compare):
+        arrays.append(arr.values)
+        levels.append(lvl)
+
+    # prepare arrays for analysis
+    drop_dims = list()
+    if compare in frate.dims:
+        drop_dims.append(compare)
+        dim_idx = frate.dims.index(compare)
+        if arrays[0].ndim == frate.ndim:
+            arrays = [np.squeeze(arr, axis=dim_idx) for arr in arrays]
+
+        # first dimension (observations) should be reduced
+        # TODO: auto-detect observation dimension and make sure it is first
+        first_dim = 0 + int(dim_idx == 0)
+        drop_dims.append(frate.dims[first_dim])
+
+        if paired is None:
+            paired = True
+    else:
+        reduced_dim = frate.coords[compare].dims
+        assert len(reduced_dim) == 1
+        reduced_dim = reduced_dim[0]
+        reduced_dim_idx = frate.dims.index(reduced_dim)
+        drop_dims.append(reduced_dim)
+
+        if not reduced_dim_idx == 0:
+            dim_ord = np.arange(arrays[0].ndim)
+            dim_ord = np.delete(dim_ord, reduced_dim_idx)
+            dim_ord = np.concatenate([[reduced_dim_idx], dim_ord])
+            arrays = [arr.transpose(*dim_ord) for arr in arrays]
+
+        if paired is None:
+            paired = False
+
+    dimnames = [dimname for dimname in frate.dims
+                if dimname not in drop_dims]
+    return arrays, levels, dimnames, paired
 
 
 # ENH: move to sarna/borsar sometime
@@ -166,7 +299,8 @@ def cluster_based_test(frate, compare='image', cluster_entry_pval=0.05,
 # ENH: return borsar.Clusters object as output
 def cluster_based_test_from_permutations(data, perm_data, tail='both',
                                          adjacency=None, percentile=5,
-                                         threshold=None):
+                                         threshold=None,
+                                         return_clusters=None):
     '''Performs a cluster-based test from precalculated permutations.
 
     This function should get data ready for cluster-based permutation test
@@ -203,23 +337,31 @@ def cluster_based_test_from_permutations(data, perm_data, tail='both',
     threshold : float
         Threshold to use for clustering. If ``None`` then the threshold is
         calculated using the ``percentile`` parameter.
+    return_clusters : bool
+        Whether to return a ``borsar.Clusters`` object instead of a
+        ``(clusters, cluster_stats, cluster_pval)`` tuple.
 
     Returns
     -------
-    clusters : list of numpy.ndarray
-        List of cluster memberships.
+    clusters : list of numpy.ndarray | borsar.Clusters
+        List of cluster memberships. If ``return_clusters=True``, then a
+        ``borsar.Clusters`` object is returned instead.
     cluster_stats : numpy.ndarray
-        Cluster statistics.
+        Cluster statistics. Only returned if ``return_clusters=False``.
     cluster_pval : numpy.ndarray
-        Cluster p values.
+        Cluster p values. Only returned if ``return_clusters=False``.
     '''
     import xarray as xr
     import borsar
 
+    if return_clusters is None:
+        return_clusters = False
+        _warn_return_clusters_change('(clusters, cluster_stats, cluster_pval)')
+
     assert isinstance(data, xr.DataArray)
     assert isinstance(perm_data, xr.DataArray)
 
-    perm_dim_name, _ = _find_dim(perm_data)
+    perm_dim_name, perm_dim_idx = _find_dim(perm_data)
 
     if threshold is None:
         thresholds = find_percentile_threshold(
@@ -272,7 +414,28 @@ def cluster_based_test_from_permutations(data, perm_data, tail='both',
         # and one for neg clusters) so we have to correct...
         cluster_pval = np.minimum(cluster_pval * 2, 1)
 
+    if return_clusters:
+        from borsar.cluster.obj import Clusters
+        dimnames = list(data.dims)
+        dimcoords = [data.coords[dimname].values for dimname in dimnames]
+        desc = {
+            'tail': tail, 'percentile': percentile, 'threshold': threshold,
+            'adjacency': adjacency,
+            'n_permutations': perm_data.shape[perm_dim_idx]
+        }
+        return Clusters(data.values, clusters=clusters, pvals=cluster_pval,
+                        dimnames=dimnames, dimcoords=dimcoords,
+                        description=desc)
+
     return clusters, cluster_stats, cluster_pval
+
+
+def _warn_return_clusters_change(returned_tuple):
+    warnings.warn(
+        f'The default behavior of returning {returned_tuple} tuple will '
+        'change in the next version to returning one `borsar.Clusters` '
+        'object. To retain the old behavior use `return_clusters=False`.',
+        FutureWarning)
 
 
 # CONSIDER: move the xarray "clothing" function somewhere to utils
@@ -283,13 +446,63 @@ def cluster_based_test_from_permutations(data, perm_data, tail='both',
 # TODO: use neg, pos thresholds order - this would first require a change in
 #       borsar
 def find_percentile_threshold(perm_data, percentile=None, tail='both',
-                              perm_dim=None, as_xarray=True):
+                              perm_dim=None, as_xarray=True,
+                              check_correctness=True):
+    '''Find percentile thresholds for the permutation data.
+
+    Parameters
+    ----------
+    perm_data : xarray.DataArray
+        The permutation data for which the thresholds should be calculated.
+        Should contain a dimension named ``'perm'`` or ``'permutation'``. If
+        different name is used for the permutation dimension, it should be
+        specified using the ``perm_dim`` argument.
+    percentile : float, optional
+        The "top" percentile value to use for thresholding. For example, a
+        percentile of 5 means that the top 5% of the distribution will be used
+        as the threshold. The meaning of "top" depends on the
+        ``tail`` argument. If ``tail`` is ``'pos'``, then the top 5% means the
+        highest 5% of the distribution. If ``tail`` is ``'neg'``, then the top
+        5% means the lowest 5% of the distribution. If ``tail`` is ``'both'``,
+        then the top 5% means the highest 2.5% and the lowest 2.5% of the
+        distribution. This approach is used so that the percentile retains
+        the same statistical meaning regardless of the tail used.
+        If ``None`` then the default of 5 is used (i.e. the 5th "top"
+        percentile). The percentile should be between 0 and 100.
+    tail : str, optional
+        The tail to use for thresholding. Can be ``'both'``, ``'pos'`` or
+        ``'neg'``. The default is ``'both'``.
+    perm_dim : str or int, optional
+        The name or index of the dimension containing permutations. If
+        ``None`` then the function will try to find a dimension named
+        ``'perm'`` or ``'permutation'``.
+    as_xarray : bool, optional
+        Whether to return the thresholds as an xarray.DataArray. If ``False``,
+        then a list of two values is returned (for positive and negative tails).
+        The default is ``True``.
+    check_correctness : bool, optional
+        Whether to check for common errors in percentile and tail definition.
+        The default is ``True``.
+
+    Returns
+    -------
+    thresholds : xarray.DataArray or list
+        The thresholds for the positive and negative tails. If
+        ``as_xarray`` is ``True``, then an xarray.DataArray is returned with
+        dimensions ``('tail', ...)`` where ``...`` are the dimensions of the
+        original data without the permutation dimension. If ``as_xarray`` is
+        ``False``, then a list of two values is returned (for positive and
+        negative tails).
+    '''
     import xarray as xr
+    from .utils import dataarray_from_template
 
     msg = 'perm_data should be xarray.DataArray'
     assert isinstance(perm_data, xr.DataArray), msg
-    assert tail in ['both', 'pos', 'neg']
     percentile = 5 if percentile is None else percentile
+
+    if check_correctness:
+        _catch_common_percentile_errors(percentile, perm_data, tail)
 
     _, perm_dim_idx = _find_dim(perm_data, perm_dim=perm_dim)
     if perm_dim_idx == -1:
@@ -318,12 +531,9 @@ def find_percentile_threshold(perm_data, percentile=None, tail='both',
         perm_data_dims = list(perm_data.dims)
         perm_data_dims.pop(perm_dim_idx)
 
-        dims = ['tail'] + perm_data_dims
-        coords = {'tail': tail_coords}
-        for dim_idx, dim_name in enumerate(perm_data_dims):
-            coords[dim_name] = perm_data.coords[dim_name].data
-
-        thresholds = xr.DataArray(thresholds, dims=dims, coords=coords)
+        thresholds = dataarray_from_template(
+            thresholds, perm_data, ['tail'] + perm_data_dims,
+            coords={'tail': tail_coords})
 
     return thresholds
 
@@ -346,3 +556,49 @@ def _find_dim(perm_data, perm_dim=None):
         perm_dim = perm_data.dims[perm_dim_idx]
 
     return perm_dim, perm_dim_idx
+
+
+def _catch_common_percentile_errors(percentile, dist, tail):
+    """
+    Check for common errors in percentile and tail definition.
+
+    Parameters
+    ----------
+    percentile : float
+        The percentile value to check.
+    dist : xarray.DataArray
+        The distribution to check against.
+    tail : str
+        The tail to check.
+
+    Raises
+    ------
+    ValueError
+        If the percentile is not between 0 and 100 or if the tail is not one of
+        'both', 'pos', or 'neg'.
+    """
+    if not (0 <= percentile <= 100):
+        raise ValueError('Percentile must be between 0 and 100.')
+
+    if tail not in ['both', 'pos', 'neg']:
+        raise ValueError('Tail must be one of "both", "pos", or "neg".')
+
+    # also - warn if percentile is too low (for example 0.05 likely means that
+    # the user wanted percentile of 5, and not 0.05)
+    if percentile < 1:
+        import warnings
+        warnings.warn(f'Percentile is very low ({percentile:.2f} %). Remember'
+                      ' that it is a percentile, not a fraction.')
+
+    # additionally - if tail is 'both' (the default), check if the distribution
+    # indeed contain positive and negative values - if not, warn the user
+    # that the default tail might not be appropriate in their case
+    if tail == 'both':
+        if dist.min() >= 0:
+            import warnings
+            warnings.warn('The distribution does not contain negative values. '
+                          'Consider using "pos" tail for thresholding.')
+        elif dist.max() <= 0:
+            import warnings
+            warnings.warn('The distribution does not contain positive values. '
+                          'Consider using "neg" tail for thresholding.')

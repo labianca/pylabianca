@@ -6,7 +6,8 @@ import pytest
 
 import pylabianca as pln
 from pylabianca.utils import (_get_trial_boundaries, find_cells,
-                              create_random_spikes, _inherit_metadata)
+                              _inherit_metadata, dataarray_from_template)
+from pylabianca.testing import random_xarray, random_spikes
 
 
 def test_trial_boundaries():
@@ -62,8 +63,92 @@ def test_inherit_metadata():
     assert (coords['b'][1] == metadata['b']).all()
 
 
+def test_dataarray_from_template():
+    import xarray as xr
+
+    template = xr.DataArray(
+        np.zeros((2, 3)),
+        dims=['cell', 'time'],
+        coords={
+            'cell': ['a', 'b'],
+            'time': [0., 0.1, 0.2],
+            'region': ('cell', ['amy', 'hip']),
+            'quality': ('cell', [0.8, 0.9]),
+            'window': ('time', ['pre', 'stim', 'post'])
+        }
+    )
+    data = np.ones((2, 3))
+    attrs = {'unit': 'z'}
+
+    result = dataarray_from_template(
+        data, template, ['cell', 'time'], name='scores', attrs=attrs)
+
+    assert result.name == 'scores'
+    assert result.attrs == attrs
+    assert result.dims == ('cell', 'time')
+    np.testing.assert_array_equal(result.values, data)
+    np.testing.assert_array_equal(result.coords['cell'].values, ['a', 'b'])
+    np.testing.assert_array_equal(result.coords['time'].values,
+                                  [0., 0.1, 0.2])
+    np.testing.assert_array_equal(result.coords['region'].values,
+                                  ['amy', 'hip'])
+    np.testing.assert_array_equal(result.coords['quality'].values,
+                                  [0.8, 0.9])
+    np.testing.assert_array_equal(result.coords['window'].values,
+                                  ['pre', 'stim', 'post'])
+
+
+def test_dataarray_from_template_inherit_list():
+    import xarray as xr
+
+    template = xr.DataArray(
+        np.zeros((2, 3)),
+        dims=['cell', 'time'],
+        coords={
+            'cell': ['a', 'b'],
+            'time': [0., 0.1, 0.2],
+            'region': ('cell', ['amy', 'hip']),
+            'window': ('time', ['pre', 'stim', 'post'])
+        }
+    )
+
+    result = dataarray_from_template(
+        np.ones((2, 3)), template, ['cell', 'time'], inherit=['cell'])
+
+    assert 'region' in result.coords
+    assert 'window' not in result.coords
+    np.testing.assert_array_equal(result.coords['cell'].values, ['a', 'b'])
+    np.testing.assert_array_equal(result.coords['time'].values,
+                                  [0., 0.1, 0.2])
+
+
+def test_dataarray_from_template_coord_override():
+    import xarray as xr
+
+    template = xr.DataArray(
+        np.zeros(2),
+        dims=['cell'],
+        coords={
+            'cell': ['a', 'b'],
+            'region': ('cell', ['amy', 'hip'])
+        }
+    )
+    coords = {
+        'cell': ['x', 'y'],
+        'region': ('cell', ['ctx', 'thal'])
+    }
+
+    result = dataarray_from_template(
+        np.ones(2), template, ['cell'], coords=coords, inherit=False)
+
+    assert 'region' in result.coords
+    np.testing.assert_array_equal(result.coords['cell'].values, ['x', 'y'])
+    np.testing.assert_array_equal(result.coords['region'].values,
+                                  ['ctx', 'thal'])
+
+
 def test_cellinfo_from_xarray():
-    spk = create_random_spikes(n_trials=10, n_cells=10)
+    spk = random_spikes(n_trials=10, n_cells=10)
     cellinfo = pd.DataFrame({'a': np.arange(10), 'b': list('ABCDEFGHIJ'),
                              'd': np.random.rand(10) > 0.5})
     spk.cellinfo = cellinfo
@@ -80,7 +165,7 @@ def test_cellinfo_from_xarray():
 
 
 def test_find_cells():
-    spk = create_random_spikes(n_trials=10, n_cells=10)
+    spk = random_spikes(n_trials=10, n_cells=10)
     channel = (np.tile(np.arange(5)[:, None], [1, 2]) + 1).ravel()
 
     # generate unique cluster ids
@@ -120,6 +205,16 @@ def test_find_cells():
     len(idx) == 1
     assert idx[0] == cell_idx
     assert (spk.cellinfo.loc[idx, 'cluster'] == cluster).all()
+
+    # test finding by cell name
+    correct_idx = np.array([2, 3, 6])
+    cell_names = [spk.cell_names[ix] for ix in correct_idx]
+    idx = find_cells(spk, cell=cell_names)
+    assert (idx == correct_idx).all()
+
+    fr = spk.spike_rate(winlen=0.1, step=0.05)
+    idx2 = find_cells(fr, cell=cell_names)
+    assert (idx2 == correct_idx).all()
 
     # multiple clusters matching
     spk.cellinfo.loc[cell_idx + 1, 'cluster'] = cluster
@@ -211,7 +306,7 @@ def test_turn_spike_rate_to_xarray():
     # test 1: 2d array, cell_names None
     # then it is trials x times
     times = np.linspace(0.1, 0.8, num=20)
-    spk = create_random_spikes(n_trials=10, n_cells=2)
+    spk = random_spikes(n_trials=10, n_cells=2)
     spk.metadata = pd.DataFrame({'a': np.arange(10), 'b': list('ABCDEFGHIJ')})
     arr = np.random.rand(10, 20)
     xr = pln.utils._turn_spike_rate_to_xarray(times, arr, spk)
@@ -250,12 +345,11 @@ def test_turn_spike_rate_to_xarray():
 
 def test_find_nested_dims():
     import xarray as xr
-    from pylabianca.testing import gen_random_xarr
 
     n_cells, n_trials, n_times = 5, 24, 100
     tri_coord = np.random.choice(list('abcd'), size=n_trials)
     xarr = (
-        gen_random_xarr(n_cells, n_trials, n_times)
+        random_xarray(n_cells, n_trials, n_times)
         .drop_vars('trial')
         .assign_coords({'cond': ('trial', tri_coord)})
     )
@@ -264,3 +358,49 @@ def test_find_nested_dims():
     assert isinstance(sub_dims, list)
     assert len(sub_dims) == 1
     assert 'cond' in sub_dims
+
+
+def test_assign_session_coord():
+    """Test assign_session_coord function with various scenarios."""
+    import xarray as xr
+
+    # Test 1: Basic functionality with cell dimension
+    n_cells, n_trials, n_times = 5, 24, 100
+    xarr = random_xarray(n_cells, n_trials, n_times)
+    session_name = 'session_A'
+
+    result = pln.utils.xarr.assign_session_coord(xarr, session_name)
+    assert 'session' in result.coords
+    assert (result.coords['session'].values == session_name).all()
+    assert len(result.coords['session']) == n_cells
+
+    # Test 2: Custom ses_coord name
+    custom_coord_name = 'my_session'
+    result = pln.utils.xarr.assign_session_coord(
+        xarr, session_name, ses_coord=custom_coord_name
+    )
+    assert custom_coord_name in result.coords
+    assert (result.coords[custom_coord_name].values == session_name).all()
+
+    # Test 3: FutureWarning when using ses_name parameter
+    with pytest.warns(FutureWarning, match='`ses_name` is deprecated'):
+        result = pln.utils.xarr.assign_session_coord(
+            xarr, session_name, ses_name='deprecated_session'
+        )
+    assert 'deprecated_session' in result.coords
+
+    # Test 4: Function works when cell is a coordinate but not in dims
+    # (simulating arr.isel(cell=1))
+    xarr_selected = xarr.isel(cell=1)
+    assert 'cell' in xarr_selected.coords
+    assert 'cell' not in xarr_selected.dims
+
+    result = pln.utils.xarr.assign_session_coord(xarr_selected, session_name)
+    assert 'session' in result.coords
+    # When cell is not in dims, n_cells should be 1
+    assert len(result.coords['session']) == 1
+    assert result.coords['session'].values[0] == session_name
+
+    # Test 5: ValueError when dim_name not found
+    with pytest.raises(ValueError, match='Could not find dim_name'):
+        pln.utils.xarr.assign_session_coord(xarr, session_name, dim_name='nonexistent')

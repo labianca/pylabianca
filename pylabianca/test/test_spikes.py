@@ -5,8 +5,8 @@ import pytest
 
 import pylabianca as pln
 from pylabianca.utils import (download_test_data, get_data_path,
-                              create_random_spikes, has_numba)
-from pylabianca.testing import ft_data, spk_epochs
+                              has_numba)
+from pylabianca.testing import ft_data, spk_epochs, random_spikes
 
 
 download_test_data()
@@ -84,7 +84,7 @@ def test_input_validation():
     # cellinfo
     # --------
     # adding cellinfo to Spikes
-    spk = create_random_spikes(n_cells=4)
+    spk = random_spikes(n_cells=4)
 
     cellinfo = pd.DataFrame({'name': list('abcd'),
                             'channel': np.random.randint(20, 120, size=4),
@@ -143,18 +143,30 @@ def test_crop():
         spk_orig.copy().crop(tmin=None, tmax=None)
 
 
+def test_crop_does_not_extend():
+    spk = random_spikes(n_cells=1, n_trials=10)
+    limits = spk.time_limits
+
+    spk2 = spk.copy()
+    spk2.crop(tmin=limits[0] - 1, tmax=limits[1] + 1)
+    limits2 = spk2.time_limits
+
+    assert limits[0] == limits2[0]
+    assert limits[1] == limits2[1]
+
+
 # add .n_trials (if present in SpikeEpochs)
 def test_num():
     for n_cells in [3, 5, 10]:
-        spk = create_random_spikes(n_cells=n_cells)
+        spk = random_spikes(n_cells=n_cells)
         assert spk.n_units() == n_cells
 
     for n_tri in [5, 8, 12]:
-        spk = create_random_spikes(n_trials=n_tri)
+        spk = random_spikes(n_trials=n_tri)
         assert len(spk) == n_tri
 
     for n_spk_per_tri in [10, 15, 23]:
-        spk = create_random_spikes(
+        spk = random_spikes(
             n_cells=1, n_trials=10, n_spikes=n_spk_per_tri)
         assert spk.n_spikes()[0] == n_spk_per_tri * 10
         assert (spk.n_spikes(per_epoch=True) == n_spk_per_tri).all()
@@ -162,8 +174,8 @@ def test_num():
 
 def test_concatenate():
     args = dict(n_trials=False, sfreq=10_000)
-    spk1 = create_random_spikes(n_cells=2, n_spikes=(5, 11), **args)
-    spk2 = create_random_spikes(n_cells=2, n_spikes=(5, 11), **args)
+    spk1 = random_spikes(n_cells=2, n_spikes=(5, 11), **args)
+    spk2 = random_spikes(n_cells=2, n_spikes=(5, 11), **args)
     spk3 = pln.spikes.concatenate_spikes([spk1, spk2], sort=False)
 
     assert len(spk3) == len(spk1) + len(spk2)
@@ -179,7 +191,7 @@ def test_repr():
 
     # another test for SpikeEpochs
     n_cells, n_trials, n_spikes = 5, 4, 23
-    spk = create_random_spikes(
+    spk = random_spikes(
         n_cells=n_cells, n_trials=n_trials, n_spikes=n_spikes)
     expected_str = (f'<SpikeEpochs, {n_trials} epochs, {n_cells} cells, '
                     f'{n_spikes * n_trials}.0 spikes/cell on average>')
@@ -187,7 +199,7 @@ def test_repr():
 
     # Spikes repr
     n_cells, n_trials, n_spikes = 23, 0, 100
-    spk = create_random_spikes(
+    spk = random_spikes(
         n_cells=n_cells, n_trials=n_trials, n_spikes=n_spikes)
     expected_str = (f'<Spikes, {n_cells} cells, '
                     f'{n_spikes}.0 spikes/cell on average>')
@@ -201,7 +213,7 @@ def test_pick_cells():
     assert len(spk.time) == 1
     assert spk.time[0][0] == -0.22
 
-    spk = create_random_spikes(n_cells=5)
+    spk = random_spikes(n_cells=5)
     spk.cell_names = np.array(list("ABCDE"))
 
     spk2 = spk.copy().pick_cells(['A', 'C', 'E'])
@@ -233,7 +245,7 @@ def test_pick_cells():
 
 
 def test_pick_trials():
-    spk = create_random_spikes(n_cells=3, n_trials=10)
+    spk = random_spikes(n_cells=3, n_trials=10)
 
     tri = [1, 3, 8]
     for repr in ['list', 'array', 'bool']:
@@ -265,7 +277,7 @@ def test_pick_cells_cellinfo_query():
     from copy import deepcopy
     cellinfo = pd.DataFrame({'cell_idx': [10, 15, 20, 25],
                              'letter': list('abcd')})
-    spk = create_random_spikes(cellinfo=cellinfo)
+    spk = random_spikes(cellinfo=cellinfo)
 
     spk2 = deepcopy(spk)
     spk2.pick_cells(query='cell_idx > 18')
@@ -319,7 +331,7 @@ def test_to_raw():
 
 
 def test_apply():
-    spk = create_random_spikes(n_cells=4, n_trials=23)
+    spk = random_spikes(n_cells=4, n_trials=23)
     avg = spk.apply(np.mean)
     test_idx = [(0, 5), (1, 18), (3, 22)]
 
@@ -389,6 +401,88 @@ def test_epoching():
             spk_epochs = spk.epoch(events, backend='numba')
 
 
+@pytest.mark.parametrize('backend', ['numpy', 'numba'])
+def test_epoching_rejects_integer_events_with_float_seconds(backend):
+    spk = pln.Spikes([np.array([1]), np.array([0.975, 1.015])], sfreq=1.)
+    events = np.array([[1, 0, 7]])
+
+    with pytest.raises(ValueError, match='may use different time units'):
+        spk.epoch(events, backend=backend)
+
+
+def test_epoching_declared_event_time_units():
+    spk = pln.Spikes([np.array([0.975, 1.015])], sfreq=1.)
+    microseconds = np.dtype('float64', metadata={'sfreq': 1e6})
+    events = np.array([[1_000_000, 0, 7]], dtype=microseconds)
+
+    with pytest.raises(ValueError, match='units per second'):
+        spk.epoch(events)
+
+    seconds = np.dtype('int64', metadata={'sfreq': 1})
+    events = np.array([[1, 0, 7]], dtype=seconds)
+    backends = ['numpy', 'numba'] if has_numba() else ['numpy']
+    for backend in backends:
+        epochs = spk.epoch(events, tmin=-0.05, tmax=0.02, backend=backend)
+        np.testing.assert_allclose(epochs.time[0], [-0.025, 0.015])
+
+
+def test_epoching_integer_clock():
+    # 50 ms at 512 Hz includes sample 25 (48.8 ms), and excludes sample 26.
+    spk = pln.Spikes([np.array([125, 126])], sfreq=512)
+    events = np.array([[100, 0, 7]])
+    backends = ['numpy', 'numba'] if has_numba() else ['numpy']
+
+    for backend in backends:
+        epochs = spk.epoch(events, tmin=0., tmax=0.05, backend=backend)
+        np.testing.assert_array_equal(epochs.time[0], [25 / 512])
+
+
+def test_epoching_microsecond_timestamps():
+    # OSort spikes and Neuralynx events share a clock in microseconds.
+    event_time = 10_000_000
+    delays_us = np.array([49_999., 50_000.25, 50_001.])
+    spk = pln.Spikes([event_time + delays_us], sfreq=1e6)
+    events = np.array([[event_time, 0, 7]])
+    backends = ['numpy', 'numba'] if has_numba() else ['numpy']
+
+    for backend in backends:
+        epochs = spk.epoch(events, tmin=0., tmax=0.0500005, backend=backend)
+        np.testing.assert_allclose(epochs.time[0], delays_us[:2] / 1e6)
+
+
+def test_epoching_float_seconds():
+    times = np.array([0.975123456, 1.015234567])
+    spk = pln.Spikes([times, np.array([])], sfreq=1.)
+    events = np.array([[1., 0, 11], [3., 0, 6], [4., 0, 8]])
+    backends = ['numpy', 'numba'] if has_numba() else ['numpy']
+
+    for backend in backends:
+        epochs = spk.epoch(events, tmin=-0.05, tmax=0.02, backend=backend)
+        np.testing.assert_array_equal(epochs.time[0], times - 1.)
+        assert epochs.trial[0].tolist() == [0, 0]
+        assert epochs.time[1].size == 0
+
+    kept = spk.epoch(events, tmin=-0.05, tmax=0.02, keep_timestamps=True)
+    np.testing.assert_array_equal(kept.timestamps[0], times)
+    assert kept.timestamps[1].size == 0
+
+
+def test_mixed_timestamp_frequencies():
+    from pylabianca.spikes import concatenate_spikes
+
+    times = np.array([0.975123456, 1.015234567])
+    spk = pln.Spikes([times], sfreq=1.)
+    ticks = pln.Spikes([np.array([500000, 700000])], sfreq=1e6)
+    joined = concatenate_spikes([spk, ticks], sort=False)
+    np.testing.assert_allclose(joined.timestamps[-1], [0.5, 0.7])
+
+    if has_numba():
+        from pylabianca.spike_distance import compare_spike_times
+
+        distances = compare_spike_times(spk, 0, 0, spk2=ticks)
+        np.testing.assert_allclose(distances, times - 0.7)
+
+
 def test_epoching_overlapping():
     '''Make sure epoching works with overlapping epochs'''
 
@@ -448,7 +542,7 @@ def test_epoching_some_epochs_without_spikes():
 
 
 def test_metadata():
-    spk = create_random_spikes()
+    spk = random_spikes()
 
     # good metadata and selection by condition
     df = pd.DataFrame({'cond': ['A'] * 15 + ['B'] * 10})
@@ -462,7 +556,7 @@ def test_metadata():
                 == spk.trial[cell_idx][first_idx:]).all()
 
 def test_sort():
-    spk = create_random_spikes(n_cells=6, n_trials=0, n_spikes=(50, 120))
+    spk = random_spikes(n_cells=6, n_trials=0, n_spikes=(50, 120))
 
     # no .cellinfo attribute
     with pytest.raises(ValueError, match=".cellinfo attribute has to contain"):
@@ -494,7 +588,7 @@ def test_sort():
 
 
 def test_merge():
-    spk = create_random_spikes(n_cells=5, n_trials=0, n_spikes=(50, 120))
+    spk = random_spikes(n_cells=5, n_trials=0, n_spikes=(50, 120))
     spk_m1 = spk.copy().merge([0, 2])
 
     assert len(spk) > len(spk_m1)
@@ -529,7 +623,7 @@ def test_degenerate():
     '''Test degenerate cases like no spikes, too short time segment etc.'''
     has_no_spike_units = False
     while not has_no_spike_units:
-        spk = create_random_spikes(n_cells=25, n_trials=2, n_spikes=(0, 2))
+        spk = random_spikes(n_cells=25, n_trials=2, n_spikes=(0, 2))
         n_spk = spk.n_spikes()
         has_no_spike_units = (n_spk == 0).any()
 
@@ -554,7 +648,7 @@ def test_degenerate():
 
 # TODO: MOVE to viz tests
 def test_plot_waveform():
-    spk = create_random_spikes(n_cells=2, n_trials=0, n_spikes=(50, 120))
+    spk = random_spikes(n_cells=2, n_trials=0, n_spikes=(50, 120))
 
     n_smp = 6
     n_spk = spk.n_spikes()
@@ -570,7 +664,7 @@ def test_plot_waveform():
 
 # TODO: MOVE to io tests
 def test_to_neo_and_to_spiketools():
-    spk = create_random_spikes(n_cells=2, n_trials=3, n_spikes=(50, 120))
+    spk = random_spikes(n_cells=2, n_trials=3, n_spikes=(50, 120))
 
     # .to_neo, join='concat'
     spk_neo = spk.to_neo(0, join='concat', sep_time=0.1)
@@ -594,3 +688,44 @@ def test_to_neo_and_to_spiketools():
 
     assert n_spk.sum(axis=1)[0] == len(spk_neo)
     assert (spk_neo.magnitude == np.sort(np.concatenate(spk_lst))).all()
+
+
+def test_pandas_StringArray_compatibility():
+    # 1. test passing StringArray cellinfo
+    cell_names = np.array(list('abcd'), dtype=object)
+    cell_names_sa = pd.arrays.StringArray(cell_names)
+    timestamps = [np.sort(np.random.randint(1000, size=10))
+                  for _ in range(4)]
+
+    # cell names have to be changed to numpy object array,
+    # at least now, otherwise we get errors
+    spk1 = pln.Spikes(timestamps, sfreq=25, cell_names=cell_names)
+    spk2 = pln.Spikes(timestamps, sfreq=25, cell_names=cell_names_sa)
+
+    assert (spk2.cell_names == spk1.cell_names).all()
+    assert spk1.cell_names.dtype == spk2.cell_names.dtype
+
+    # 2. test passing cellinfo that contains StringArray column
+    regions = np.array(['AMY', 'OFC', 'HIP', 'ACC'], dtype=object)
+    cluster_id = np.array([2534, 1190, 4458, 2323])
+    cellinfo = pd.DataFrame(
+            {'cluster': cluster_id,
+             'anat': pd.arrays.StringArray(regions)}
+    )
+    spk1 = pln.Spikes(timestamps, sfreq=25, cell_names=cell_names,
+                      cellinfo=cellinfo)
+
+    # make sure we don't change the dataframe dtype when it is not needed
+    assert isinstance(
+        spk1.cellinfo.loc[:, 'anat'].values, pd.arrays.StringArray)
+
+    fr = spk1.to_epochs(0.25).spike_rate()
+    # and that spike rate does not change it either
+    assert isinstance(spk1.cellinfo.loc[:, 'anat'].values, pd.arrays.StringArray)
+
+    # although the xarray's type is object (otherwise we would get errors in multiple places
+    assert fr.coords['anat'].dtype == object
+
+    # using remove_StringArrays we can purge Spike objects from StringArrays
+    pln.utils.xarr.remove_StringArrays(spk1)
+    assert (spk1.cellinfo.loc[:, 'anat'].values.dtype == object)

@@ -6,6 +6,7 @@ from warnings import warn
 import numpy as np
 import pandas as pd
 
+from .nwb_io import read_events_nwb, read_intervals_nwb, read_nwb  # noqa: F401
 from .spikes import SpikeEpochs, Spikes
 from .utils import _deal_with_picks, _get_trial_boundaries
 
@@ -43,6 +44,8 @@ def read_fieldtrip(fname, data_name='spike', kind='raw', waveform=True):
     data = loadmat(fname, squeeze_me=True, variable_names=data_name)[data_name]
 
     cell_names = data['label'].item()
+    if isinstance(cell_names, str):
+        cell_names = [cell_names]
 
     if waveform:
         waveform, waveform_time = _get_waveforms(data)
@@ -73,12 +76,13 @@ def _read_ft_spikes_tri(data, cell_names, trial_info, cellinfo, waveform,
         SpikeEpochs object.
     '''
 
-    time = data['time'].item()
-    trial = data['trial'].item() - 1
+    time = _ensure_all_list_elements_are_arrays(data['time'].item())
+    trial = _ensure_all_list_elements_are_arrays(data['trial'].item() - 1)
     trial_time = data['trialtime'].item()
 
     if 'timestamp' in data.dtype.names:
-        timestamps = data['timestamp'].item()
+        timestamps = _ensure_all_list_elements_are_arrays(
+            data['timestamp'].item())
     else:
         timestamps = None
 
@@ -107,7 +111,7 @@ def _read_ft_spikes_raw(data, cell_names, cellinfo, waveform,
         Spikes object.
 
     '''
-    timestamps = data['timestamp'].item()
+    timestamps = _ensure_all_list_elements_are_arrays(data['timestamp'].item())
     timestamps = _check_timestamps(timestamps)
     sfreq = data['hdr'].item()['FileHeader'].item()['Frequency'].item()
 
@@ -116,6 +120,25 @@ def _read_ft_spikes_raw(data, cell_names, cellinfo, waveform,
                  cellinfo=cellinfo, waveform=waveform,
                  waveform_time=waveform_time)
     return spk
+
+
+def _ensure_all_list_elements_are_arrays(lst):
+    '''
+    Ensure all elements in a list are numpy arrays.
+
+    This is used because sometimes the way matlab files are read by
+    scipy.loadmat with squeeze_me=True, some one-element arrays
+    are returned as scalars instead of arrays, which gives errors in Spikes
+    and SpikeEpochs constructors.
+    '''
+    if isinstance(lst, np.ndarray) and not lst.dtype == object:
+        # 1-element cell arrays will get unpacked int its contents by .item()
+        lst = [lst]
+
+    for ix in range(len(lst)):
+        if not isinstance(lst[ix], np.ndarray):
+            lst[ix] = np.array([lst[ix]])
+    return lst
 
 
 def _check_timestamps(timestamps):
@@ -233,7 +256,7 @@ def _get_ft_cellinfo(data):
 #       data['hdr'].item()['FileHeader'].item()['Frequency'].item()
 #       (what if waveform_time and timestamp sfreq are different ?
 #        first check if waveform_time is present ?)
-def _write_filedtrip_trials(spk, filepath):
+def _write_fieldtrip_trials(spk, filepath):
     """
     Saves SpikeEpochs data to FieldTrip-compatible .mat file.
 
@@ -253,10 +276,20 @@ def _write_filedtrip_trials(spk, filepath):
 
     # Loop over cells
     n_units = spk.n_units()
-    for cell_idx in range(n_units):
-        spikeTrials['trial'].append(spk.trial[cell_idx] + 1)  # py -> mat idx
-        spikeTrials['time'].append(spk.time[cell_idx])
-        spikeTrials['label'].append(spk.cell_names[cell_idx])
+    if n_units > 1:
+        for cell_idx in range(n_units):
+            # + 1 is for py -> mat idx
+            spikeTrials['trial'].append(spk.trial[cell_idx] + 1)
+            spikeTrials['time'].append(spk.time[cell_idx])
+            spikeTrials['label'].append(spk.cell_names[cell_idx])
+    elif n_units == 1:
+        for label in ['trial', 'time', 'label']:
+            spikeTrials[label] = np.array([None], dtype=object)
+
+        # + 1 is for py -> mat idx
+        spikeTrials['trial'][0] = spk.trial[0] + 1
+        spikeTrials['time'][0] = spk.time[0]
+        spikeTrials['label'][0] = spk.cell_names[0]
 
     spikeTrials['trialtime'] = np.tile(spk.time_limits, (spk.n_trials, 1))
 
@@ -272,7 +305,7 @@ def _write_filedtrip_trials(spk, filepath):
     # use some logging later: print(f"Spike trials saved to {filepath}")
 
 
-def _write_filedtrip_raw(spk, filepath):
+def _write_fieldtrip_raw(spk, filepath):
     """
     Saves Spikes data to FieldTrip-compatible .mat file.
 
@@ -311,7 +344,7 @@ def _waveform_to_ft(spk, spikeTrials):
         n_units = spk.n_units()
         spikeTrials['waveform'] = np.empty(n_units, dtype='object')
         for cell_idx in range(n_units):
-            # add "leads" dimention
+            # add "leads" dimension
             this_waveform = spk.waveform[cell_idx]
             if this_waveform is not None:
                 this_waveform = this_waveform.T[None, :]
@@ -421,7 +454,7 @@ def read_combinato(path, label=None, alignment='both'):
                 has_content = True
                 groups_oi = types[is_SU, 0]
                 groups = np.asarray(sorting_file['groups'])
-                groups_sel = np.insin(groups[:, 1], groups_oi)
+                groups_sel = np.isin(groups[:, 1], groups_oi)
                 groups = groups[groups_sel, :]
 
                 spike_classes = np.asarray(sorting_file['classes'])
@@ -522,8 +555,10 @@ def read_osort(path, waveform=True, channels='all', format='mm',
         files.sort()
 
         # select files based on channels and format
-        if not channels == 'all':
-            if isinstance(channels, str):
+        chan_str = isinstance(channels, str)
+        all_channels = chan_str and channels == 'all'
+        if not all_channels:
+            if chan_str:
                 channels = [channels]
             channels_check = [ch + '_' for ch in channels]
             check_channel = lambda f: any([ch in f for ch in channels_check])
@@ -696,7 +731,8 @@ def read_events_neuralynx(path, events_file='Events.nev', format='dataframe',
         If ``format ="dataframe"``: dataframe containing event times (wrt the
         recording start), trigger values and timestamps. If ``format="mne"``:
         n_events by 3 array in mne-python format (first column - timestamps,
-        last columns - trigger values).
+        last columns - trigger values). The array stores integer microsecond
+        timestamps with ``sfreq=1e6`` in its dtype metadata.
     '''
     from .neuralynx_io import load_nev, load_ncs
 
@@ -764,7 +800,8 @@ def read_events_neuralynx(path, events_file='Events.nev', format='dataframe',
         events = events.infer_objects()
 
     elif format == 'mne':
-        events = np.zeros((n_events, 3), dtype='int64')
+        dtype = np.dtype('int64', metadata={'sfreq': 1e6})
+        events = np.zeros((n_events, 3), dtype=dtype)
         events[:, 0] = event_timestamps
         events[:, -1] = triggers
     else:
@@ -890,6 +927,8 @@ def read_spikes_neo(reader, waveform=True, min_spikes=10):
 
     cell_info = cell_info.loc[use_cells, :]
     cell_names = cell_info.name.values.copy()
+    if isinstance(cell_names, pd.arrays.StringArray):
+        cell_names = np.asarray(cell_names)
 
     if waveform:
         waveform_samples = np.array([x.shape[-1] for x in waveforms
@@ -995,7 +1034,11 @@ def _convert_spk_to_mm_matlab_format(spk):
     data['waveform'] = np.empty((n_units, 1), dtype='object')
 
     for idx in range(n_units):
-        data['timestamp'][idx, 0] = spk.timestamps[idx]
+        # OSort stores timestamps in microseconds.
+        times = spk.timestamps[idx]
+        if spk.sfreq != 1e6:
+            times = times * (1e6 / spk.sfreq)
+        data['timestamp'][idx, 0] = times
         data['waveform'][idx, 0] = spk.waveform[idx]
 
     return data
@@ -1027,15 +1070,15 @@ def from_spiketools(inst, kind='trials'):
         * ``'times'`` - single array with spike times
     '''
     if kind == 'times':
-        assert inst.ndim == 1
         assert isinstance(inst, np.ndarray)
-        assert all([isinstance(x, np.ndarray) for x in inst])
+        assert inst.ndim == 1
         inst = [inst]
-
-    if kind == 'trials':
+    elif kind == 'trials':
         assert isinstance(inst, list)
         assert all([isinstance(x, np.ndarray) for x in inst])
         assert all([x.ndim == 1 for x in inst])
+    else:
+        raise ValueError(f'Unknown spiketools format "{kind}".')
 
     trial_ids = [np.ones(len(x), dtype=int) * idx
                     for idx, x in enumerate(inst)]
@@ -1143,10 +1186,10 @@ def add_region_from_channel_ranges(spk, channel_info, source_column='area',
         chan_num = _get_chan_num(chan)
         msk = (channel_info['channel start'] <= chan_num) & (
             channel_info['channel end'] >= chan_num)
-        region = channel_info.loc[msk, source_column].values[0]
-
-        cell_msk = spk.cellinfo.channel == chan
-        spk.cellinfo.loc[cell_msk, target_column] = region
+        if msk.any():
+            region = channel_info.loc[msk, source_column].values[0]
+            cell_msk = spk.cellinfo.channel == chan
+            spk.cellinfo.loc[cell_msk, target_column] = region
 
 
 def read_drop_info(path):
