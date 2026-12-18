@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pylabianca as pln
 import pytest
 
@@ -128,14 +129,27 @@ def test_xcorr_lag_coordinates_are_bin_centers():
     time = [np.array([0., 0.]), np.array([0.1, 0.1])]
     trial = [np.array([0, 1]), np.array([0, 1])]
     spk = pln.SpikeEpochs(
-        time, trial, time_limits=(-0.2, 0.2), n_trials=2)
+        time, trial, time_limits=(-0.2, 0.2), n_trials=2,
+        cellinfo=pd.DataFrame({"channel": [1, 2]}))
 
     bins = np.array([-0.15, -0.05, 0.05, 0.15])
     xcorr = pln.spike_distance.xcorr_hist(
         spk, picks=[0], picks2=[1], bins=bins, backend='numpy')
 
     assert_allclose(xcorr.lag.values, [-0.1, 0., 0.1])
-    assert_array_equal(xcorr.values[0, :2], [[0, 0, 1], [0, 0, 1]])
+    assert_array_equal(xcorr.values[0], [[0, 0, 1], [0, 0, 1]])
 
     peak_lag = xcorr.lag.values[xcorr.values[0, 0].argmax()]
     assert peak_lag == pytest.approx(0.1)
+
+
+def test_xcorr_retains_ordered_pair_metadata():
+    cellinfo = pd.DataFrame({'region': ['HIP', 'AMY'], 'name': ['x', 'y']})
+    spikes = pln.Spikes([np.array([10, 20]), np.array([15, 25])],
+                        sfreq=1000., cell_names=['A', 'B'], cellinfo=cellinfo)
+    hist = spikes.xcorr(['A', 'A', 'B'], ['A', 'B', 'A'], backend='numpy')
+
+    assert_array_equal(hist.cell1_region, ['HIP', 'HIP', 'AMY'])
+    assert_array_equal(hist.cell2_region, ['HIP', 'AMY', 'HIP'])
+    assert_array_equal(hist.cell2_name, ['A', 'B', 'A'])
+    assert_array_equal(hist.cell2_info_name, ['x', 'y', 'x'])

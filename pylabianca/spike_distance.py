@@ -176,9 +176,7 @@ def _xcorr_hist_trials(spk, cell_idx1, cell_idx2, sfreq=500., max_lag=0.2,
     from .utils import _get_trial_boundaries
 
     bins = _construct_bins(sfreq, max_lag, bins=bins)
-    max_tri = (spk.n_trials if spk.n_trials is not None
-               else max([tri.max() for tri in spk.trial]))
-    xcorr = np.zeros((max_tri + 1, len(bins) - 1), dtype=int)
+    xcorr = np.zeros((spk.n_trials, len(bins) - 1), dtype=int)
 
     # TODO: this could be done once at the beginning
     trial_boundaries1, tri_num1 = _get_trial_boundaries(spk, cell_idx1)
@@ -279,7 +277,10 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
     xcorr : xarray.DataArray
         Xarray DataArray of cross-correlation histograms. The first dimension
         is the cell pair, and the last dimension is correlation the lag. If the
-        input is SpikeEpochs then the second dimension is the trial.
+        input has multiple trials then the second dimension is the trial.
+        Cell metadata are coordinates on the pair dimension, prefixed with
+        ``cell1_`` and ``cell2_`` in pair order. Conflicting metadata names
+        receive an additional ``info_`` after the prefix.
     '''
     from .spikes import Spikes, SpikeEpochs
     from .utils import _deal_with_picks, _turn_spike_rate_to_xarray
@@ -371,20 +372,27 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
 
     # construct xarr
     xcorrs = _turn_spike_rate_to_xarray(
-        bin_centers, xcorrs, spk, cell_names=cell, x_dim_name='lag')
+        bin_centers, xcorrs, spk, cell_names=cell, x_dim_name='lag',
+        copy_cellinfo=False)
     xcorrs.name = 'count'
     xcorrs.attrs['unit'] = 'n'
     xcorrs.attrs['lag_unit'] = 's'
 
-    # add cell1_idx etc.
-    xcorrs = xcorrs.assign_coords(
-        {'cell1_name': ('cell', cell1_name),
-         'cell2_name': ('cell', cell2_name),
-         'cell1_idx': ('cell', cell1_idx),
-         'cell2_idx': ('cell', cell2_idx)}
-    )
+    pair_coords = {}
+    for prefix, names, indices in [('cell1', cell1_name, cell1_idx),
+                                   ('cell2', cell2_name, cell2_idx)]:
+        pair_coords[f'{prefix}_name'] = ('cell', names)
+        pair_coords[f'{prefix}_idx'] = ('cell', indices)
+        if spk.cellinfo is not None:
+            for column, values in spk.cellinfo.items():
+                suffix = str(column)
+                key = f'{prefix}_{suffix}'
+                while key in pair_coords or key in xcorrs.coords:
+                    suffix = f'info_{suffix}'
+                    key = f'{prefix}_{suffix}'
+                pair_coords[key] = ('cell', values.iloc[indices].to_numpy())
 
-    return xcorrs
+    return xcorrs.assign_coords(pair_coords)
 
 
 # CONSIDER: move out to utils?
