@@ -279,8 +279,12 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
         is the cell pair, and the last dimension is correlation the lag. If the
         input has multiple trials then the second dimension is the trial.
         Cell metadata are coordinates on the pair dimension, prefixed with
-        ``cell1_`` and ``cell2_`` in pair order. Conflicting metadata names
-        receive an additional ``info_`` after the prefix.
+        ``cell1_`` and ``cell2_`` in pair order. For example, ``region`` gives
+        ``cell1_region`` and ``cell2_region``. Since ``cell1_name`` holds
+        the first unit's identifier, a cellinfo column called ``name`` gives
+        ``cell1_info_name``. The same rule applies to the second unit.
+        If a coordinate name is already in use, ``info_`` is inserted after
+        the prefix until the name is available.
     '''
     from .spikes import Spikes, SpikeEpochs
     from .utils import _deal_with_picks, _turn_spike_rate_to_xarray
@@ -378,21 +382,30 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
     xcorrs.attrs['unit'] = 'n'
     xcorrs.attrs['lag_unit'] = 's'
 
-    pair_coords = {}
-    for prefix, names, indices in [('cell1', cell1_name, cell1_idx),
-                                   ('cell2', cell2_name, cell2_idx)]:
-        pair_coords[f'{prefix}_name'] = ('cell', names)
-        pair_coords[f'{prefix}_idx'] = ('cell', indices)
-        if spk.cellinfo is not None:
-            for column, values in spk.cellinfo.items():
-                suffix = str(column)
-                key = f'{prefix}_{suffix}'
-                while key in pair_coords or key in xcorrs.coords:
-                    suffix = f'info_{suffix}'
-                    key = f'{prefix}_{suffix}'
-                pair_coords[key] = ('cell', values.iloc[indices].to_numpy())
-
+    pair_coords = _xcorr_pair_coords(spk.cellinfo, cell1_name, cell2_name,
+                                    cell1_idx, cell2_idx, xcorrs.coords)
     return xcorrs.assign_coords(pair_coords)
+
+
+def _xcorr_pair_coords(cellinfo, cell1_name, cell2_name, cell1_idx, cell2_idx,
+                       existing_coords):
+    """Build identity and cellinfo coordinates for ordered cell pairs."""
+    coords = {
+        'cell1_name': ('cell', cell1_name), 'cell2_name': ('cell', cell2_name),
+        'cell1_idx': ('cell', cell1_idx), 'cell2_idx': ('cell', cell2_idx),
+    }
+    has_cellinfo = cellinfo is not None
+    if has_cellinfo:
+        used = set(existing_coords) | set(coords)
+        for prefix, indices in [('cell1_', cell1_idx), ('cell2_', cell2_idx)]:
+            for column, values in cellinfo.items():
+                suffix = str(column)
+                while prefix + suffix in used:
+                    suffix = 'info_' + suffix
+                key = prefix + suffix
+                coords[key] = ('cell', values.iloc[indices].to_numpy())
+                used.add(key)
+    return coords
 
 
 # CONSIDER: move out to utils?

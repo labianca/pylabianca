@@ -129,8 +129,7 @@ def test_xcorr_lag_coordinates_are_bin_centers():
     time = [np.array([0., 0.]), np.array([0.1, 0.1])]
     trial = [np.array([0, 1]), np.array([0, 1])]
     spk = pln.SpikeEpochs(
-        time, trial, time_limits=(-0.2, 0.2), n_trials=2,
-        cellinfo=pd.DataFrame({"channel": [1, 2]}))
+        time, trial, time_limits=(-0.2, 0.2), n_trials=2)
 
     bins = np.array([-0.15, -0.05, 0.05, 0.15])
     xcorr = pln.spike_distance.xcorr_hist(
