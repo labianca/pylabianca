@@ -137,6 +137,21 @@ def _handle_cell_names(cell_names, time):
 
 
 # - [ ] does not have to be SpikeEpochs object, can be Spikes
+def _cellinfo_names_match(spk, warn_on_mismatch=False):
+    """Return whether cellinfo contains names matching cell_names in order.
+
+    Missing cellinfo or a missing name column returns False without a warning.
+    """
+    if spk.cellinfo is None or 'name' not in spk.cellinfo:
+        return False
+
+    matches = spk.cellinfo['name'].eq(spk.cell_names).fillna(False).all()
+    if warn_on_mismatch and not matches:
+        warn("Ignoring cellinfo['name'] because it differs from spk.cell_names.",
+             stacklevel=2)
+    return bool(matches)
+
+
 def _validate_cellinfo(spk, cellinfo):
     '''Validate cellinfo input for SpikeEpochs object.'''
     import pandas as pd

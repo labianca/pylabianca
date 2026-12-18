@@ -1,8 +1,8 @@
 import itertools
-import warnings
 import numpy as np
 
 from . import utils, viz
+from .utils.validate import _cellinfo_names_match
 from .analysis import (spike_centered_windows, _symmetric_window_samples,
                        _gauss_kernel_samples)
 from .utils import (_deal_with_picks, _turn_spike_rate_to_xarray,
@@ -391,28 +391,23 @@ def _xcorr_pair_coords(spk, cell1_idx, cell2_idx, existing_coords):
         'cell1_idx': ('cell', cell1_idx),
         'cell2_idx': ('cell', cell2_idx),
     }
-    cellinfo = spk.cellinfo
-    has_cellinfo = cellinfo is not None
-    if not has_cellinfo:
+    if spk.cellinfo is None:
         return coords
 
-    if 'name' in cellinfo:
-        if not cellinfo['name'].eq(names).fillna(False).all():
-            warnings.warn("Ignoring cellinfo['name'] because it differs from "
-                          "spk.cell_names.", stacklevel=2)
-        cellinfo = cellinfo.drop(columns='name')
-
-    # Reserve suffixes from either side so both coordinates use the same name.
-    reserved = {'name', 'idx'}
-    reserved.update(key.split('_', 1)[1] for key in existing_coords
-                    if isinstance(key, str) and key.startswith(('cell1_', 'cell2_')))
-    for column, values in cellinfo.items():
+    _cellinfo_names_match(spk, warn_on_mismatch=True)
+    occupied = set(existing_coords) | set(coords)
+    for column, series in spk.cellinfo.items():
+        if column == 'name':
+            continue
         suffix = str(column)
-        while suffix in reserved:
+        key1, key2 = f'cell1_{suffix}', f'cell2_{suffix}'
+        while key1 in occupied or key2 in occupied:
             suffix = 'info_' + suffix
-        reserved.add(suffix)
-        coords[f'cell1_{suffix}'] = ('cell', values.iloc[cell1_idx].to_numpy())
-        coords[f'cell2_{suffix}'] = ('cell', values.iloc[cell2_idx].to_numpy())
+            key1, key2 = f'cell1_{suffix}', f'cell2_{suffix}'
+        occupied.update((key1, key2))
+        values = series.to_numpy()
+        coords[key1] = ('cell', values[cell1_idx])
+        coords[key2] = ('cell', values[cell2_idx])
     return coords
 
 
