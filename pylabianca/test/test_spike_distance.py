@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pylabianca as pln
 import pytest
 
@@ -135,7 +136,28 @@ def test_xcorr_lag_coordinates_are_bin_centers():
         spk, picks=[0], picks2=[1], bins=bins, backend='numpy')
 
     assert_allclose(xcorr.lag.values, [-0.1, 0., 0.1])
-    assert_array_equal(xcorr.values[0, :2], [[0, 0, 1], [0, 0, 1]])
+    assert_array_equal(xcorr.values[0], [[0, 0, 1], [0, 0, 1]])
 
     peak_lag = xcorr.lag.values[xcorr.values[0, 0].argmax()]
     assert peak_lag == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize('mismatch', [False, True])
+def test_xcorr_retains_ordered_pair_metadata(mismatch):
+    names = ['A', 'x'] if mismatch else ['A', 'B']
+    cellinfo = pd.DataFrame({'region': ['HIP', 'AMY'], 'name': names,
+                             'idx': [10, 20]})
+    spikes = pln.Spikes([np.array([10, 20]), np.array([15, 25])],
+                        sfreq=1000., cell_names=['A', 'B'], cellinfo=cellinfo)
+    import warnings
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        hist = spikes.xcorr(['A', 'A', 'B'], ['A', 'B', 'A'], backend='numpy')
+
+    assert_array_equal(hist.cell1_region, ['HIP', 'HIP', 'AMY'])
+    assert_array_equal(hist.cell2_region, ['HIP', 'AMY', 'HIP'])
+    assert_array_equal(hist.cell2_name, ['A', 'B', 'A'])
+    assert 'cell2_info_name' not in hist.coords
+    assert_array_equal(hist.cell2_info_idx, [10, 20, 10])
+    messages = [w for w in caught if "Ignoring cellinfo['name']" in str(w.message)]
+    assert len(messages) == int(mismatch)

@@ -2,6 +2,7 @@ import itertools
 import numpy as np
 
 from . import utils, viz
+from .utils.validate import _cellinfo_names_match
 from .analysis import (spike_centered_windows, _symmetric_window_samples,
                        _gauss_kernel_samples)
 from .utils import (_deal_with_picks, _turn_spike_rate_to_xarray,
@@ -176,9 +177,7 @@ def _xcorr_hist_trials(spk, cell_idx1, cell_idx2, sfreq=500., max_lag=0.2,
     from .utils import _get_trial_boundaries
 
     bins = _construct_bins(sfreq, max_lag, bins=bins)
-    max_tri = (spk.n_trials if spk.n_trials is not None
-               else max([tri.max() for tri in spk.trial]))
-    xcorr = np.zeros((max_tri + 1, len(bins) - 1), dtype=int)
+    xcorr = np.zeros((spk.n_trials, len(bins) - 1), dtype=int)
 
     # TODO: this could be done once at the beginning
     trial_boundaries1, tri_num1 = _get_trial_boundaries(spk, cell_idx1)
@@ -279,7 +278,13 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
     xcorr : xarray.DataArray
         Xarray DataArray of cross-correlation histograms. The first dimension
         is the cell pair, and the last dimension is correlation the lag. If the
-        input is SpikeEpochs then the second dimension is the trial.
+        input has multiple trials then the second dimension is the trial.
+        Cell metadata are coordinates on the pair dimension, prefixed with
+        ``cell1_`` and ``cell2_`` in pair order. For example, ``region`` gives
+        ``cell1_region`` and ``cell2_region``. Pair identifiers come from
+        ``spk.cell_names``. A redundant cellinfo ``name`` column is skipped.
+        A mismatch issues a warning. Other conflicting metadata names gain
+        an ``info_`` prefix shared by both sides of the pair.
     '''
     from .spikes import Spikes, SpikeEpochs
     from .utils import _deal_with_picks, _turn_spike_rate_to_xarray
@@ -323,8 +328,6 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
 
     cell = list()  # pair name, but set as cell attr in xarray
     cell1_idx, cell2_idx = list(), list()
-    cell1_name = list()
-    cell2_name = list()
     auto = list()  # is autocorrelation
 
     # LOOP
@@ -349,8 +352,6 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
         name = f'{name1} x {name2}'
 
         cell.append(name)
-        cell1_name.append(name1)
-        cell2_name.append(name2)
         cell1_idx.append(idx1)
         cell2_idx.append(idx2)
 
@@ -371,20 +372,43 @@ def xcorr_hist(spk, picks=None, picks2=None, sfreq=500., max_lag=0.2,
 
     # construct xarr
     xcorrs = _turn_spike_rate_to_xarray(
-        bin_centers, xcorrs, spk, cell_names=cell, x_dim_name='lag')
+        bin_centers, xcorrs, spk, cell_names=cell, x_dim_name='lag',
+        copy_cellinfo=False)
     xcorrs.name = 'count'
     xcorrs.attrs['unit'] = 'n'
     xcorrs.attrs['lag_unit'] = 's'
 
-    # add cell1_idx etc.
-    xcorrs = xcorrs.assign_coords(
-        {'cell1_name': ('cell', cell1_name),
-         'cell2_name': ('cell', cell2_name),
-         'cell1_idx': ('cell', cell1_idx),
-         'cell2_idx': ('cell', cell2_idx)}
-    )
+    pair_coords = _xcorr_pair_coords(spk, cell1_idx, cell2_idx, xcorrs.coords)
+    return xcorrs.assign_coords(pair_coords)
 
-    return xcorrs
+
+def _xcorr_pair_coords(spk, cell1_idx, cell2_idx, existing_coords):
+    """Build identity and cellinfo coordinates for ordered cell pairs."""
+    names = np.asarray(spk.cell_names)
+    coords = {
+        'cell1_name': ('cell', names[cell1_idx]),
+        'cell2_name': ('cell', names[cell2_idx]),
+        'cell1_idx': ('cell', cell1_idx),
+        'cell2_idx': ('cell', cell2_idx),
+    }
+    if spk.cellinfo is None:
+        return coords
+
+    _cellinfo_names_match(spk, warn_on_mismatch=True)
+    occupied = set(existing_coords) | set(coords)
+    for column, series in spk.cellinfo.items():
+        if column == 'name':
+            continue
+        suffix = str(column)
+        key1, key2 = f'cell1_{suffix}', f'cell2_{suffix}'
+        while key1 in occupied or key2 in occupied:
+            suffix = 'info_' + suffix
+            key1, key2 = f'cell1_{suffix}', f'cell2_{suffix}'
+        occupied.update((key1, key2))
+        values = series.to_numpy()
+        coords[key1] = ('cell', values[cell1_idx])
+        coords[key2] = ('cell', values[cell2_idx])
+    return coords
 
 
 # CONSIDER: move out to utils?
