@@ -136,7 +136,6 @@ def _handle_cell_names(cell_names, time):
     return cell_names
 
 
-# - [ ] does not have to be SpikeEpochs object, can be Spikes
 def _cellinfo_names_match(spk, warn_on_mismatch=False):
     """Return whether cellinfo contains names matching cell_names in order.
 
@@ -152,6 +151,7 @@ def _cellinfo_names_match(spk, warn_on_mismatch=False):
     return bool(matches)
 
 
+# - [ ] does not have to be SpikeEpochs object, can be Spikes
 def _validate_cellinfo(spk, cellinfo):
     '''Validate cellinfo input for SpikeEpochs object.'''
     import pandas as pd
